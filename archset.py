@@ -3,7 +3,7 @@
 
 Target layout:
 
-    ESP 1 GiB (vfat) -> /boot (fmask=0177,dmask=0077,nodev,nosuid,noexec)
+    ESP 1-2 GiB (vfat) -> /boot (fmask=0177,dmask=0077,nodev,nosuid,noexec)
     LUKS2 (argon2id, passphrase-only, no TPM2, no Secure Boot) -> btrfs
     Subvolumes: @, @home, @log, @pkg, @snapshots, @swap
     systemd-boot + UKI (mkinitcpio drop-in: systemd + sd-encrypt)
@@ -596,7 +596,7 @@ def install(
     inputs.root_password = ""
     system.setup_snapper()
     system.inject_system_configs(profile, regdom=regdom)
-    system.enable_services()
+    system.enable_services(profile)
 
     ui.step(11, TOTAL_STEPS, "Configuring systemd-boot and building sd-encrypt UKI")
     root_luks_uuid = (

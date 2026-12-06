@@ -144,6 +144,7 @@ INSTALL_PHASES: dict[str, list[str]] = {
         "fnm",
         "pnpm",
         "mold",
+        "sccache",
         "strace",
         "hyperfine",
     ],
@@ -472,11 +473,14 @@ def setup_snapper() -> None:
     ui.ok("snapper configs patched (root & home, wheel access enabled)")
 
 
-def enable_services() -> None:
+def enable_services(hw: hardware.HardwareProfile | None = None) -> None:
+    profile = hw or hardware.detect()
     ui.info("Enabling required/optional services and masking TPM2 setup units")
     for service in REQUIRED_SERVICES:
         chroot(["systemctl", "enable", service])
     for service in OPTIONAL_SERVICES:
+        if service == "thermald.service" and profile.is_vm:
+            continue
         try:
             chroot(["systemctl", "enable", service])
         except ui.CommandError as exc:
@@ -660,6 +664,10 @@ def inject_user_configs(username: str, hostname: str) -> None:
                 f"Could not clone {configs.NVIM_REPO_URL}; writing fallback sudoedit.lua: {exc}"
             )
             write(f"{nvim_dir}/sudoedit.lua", configs.NVIM_SUDOEDIT_LUA)
+
+    if not ui.DRY_RUN and not Path(target_path(f"{nvim_dir}/sudoedit.lua")).exists():
+        ui.warn("Neovim config missing sudoedit.lua; writing fallback sudoedit.lua")
+        write(f"{nvim_dir}/sudoedit.lua", configs.NVIM_SUDOEDIT_LUA)
 
     # Install fzf-tab plugin into ~/.config/zsh/plugin/fzf-tab
     fzf_tab_dir = f"{home}/.config/zsh/plugin/fzf-tab"

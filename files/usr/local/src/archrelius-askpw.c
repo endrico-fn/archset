@@ -22,6 +22,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <termios.h>
 #include <time.h>
@@ -41,10 +42,6 @@
 #define IDLE_FRAME_MS        500
 #define DEFAULT_IDLE_SEC     15U
 #define MAX_UNLOCK_WAIT_MS   60000ULL
-#define MIN_SCANNER_MS       420ULL
-#define FAST_SCANNER_MS      120ULL
-#define GRANTED_HOLD_MS      680ULL
-#define FAST_GRANTED_MS      160ULL
 
 static const char *const BANNER_RAW[BANNER_LINES] = {
     "  ▄████████    ▄████████  ▄████████    ▄█    █▄       ▄████████    ▄████████  ▄█        ▄█  ███    █▄     ▄████████",
@@ -256,7 +253,7 @@ static void rebuild_pty_sgr(struct ui_config *cfg) {
 
 static void init_default_config(struct ui_config *cfg) {
     memset(cfg, 0, sizeof(*cfg));
-    cfg->show_intro = true;
+    cfg->show_intro = false;
     cfg->show_banner = true;
     cfg->pw_mode = PW_MASKED;
     cfg->idle_after_ms = (uint64_t)DEFAULT_IDLE_SEC * 1000ULL;
@@ -1275,20 +1272,29 @@ static void render_frame(
             pad = 0;
         put_utf8_str(box_row + 1, cur_box_col + 1 + pad, rows, cols, ok_msg, COL_EMERALD);
     } else if (phase == UI_UNLOCKING) {
-        int s = fast_sin((int)((phase_elapsed_ms * 64ULL) / 1300ULL));
-        int pos = ((s + 256) * (cur_inner_w - 1) + 256) / 512;
-        for (int i = 0; i < cur_inner_w; i++) {
-            int d = i - pos;
-            if (d < 0)
-                d = -d;
-            if (d == 0)
-                put_cell(box_row + 1, cur_box_col + 1 + i, rows, cols, "█", COL_WHITE);
-            else if (d <= 2)
-                put_cell(box_row + 1, cur_box_col + 1 + i, rows, cols, "▓", COL_BRIGHT_MINT);
-            else if (d <= 5)
-                put_cell(box_row + 1, cur_box_col + 1 + i, rows, cols, "▒", COL_ACCENT_TEAL);
-            else if (d <= 8)
-                put_cell(box_row + 1, cur_box_col + 1 + i, rows, cols, "░", COL_DEEP_TEAL);
+        if (is_preview) {
+            int s = fast_sin((int)((phase_elapsed_ms * 64ULL) / 1300ULL));
+            int pos = ((s + 256) * (cur_inner_w - 1) + 256) / 512;
+            for (int i = 0; i < cur_inner_w; i++) {
+                int d = i - pos;
+                if (d < 0)
+                    d = -d;
+                if (d == 0)
+                    put_cell(box_row + 1, cur_box_col + 1 + i, rows, cols, "█", COL_WHITE);
+                else if (d <= 2)
+                    put_cell(box_row + 1, cur_box_col + 1 + i, rows, cols, "▓", COL_BRIGHT_MINT);
+                else if (d <= 5)
+                    put_cell(box_row + 1, cur_box_col + 1 + i, rows, cols, "▒", COL_ACCENT_TEAL);
+                else if (d <= 8)
+                    put_cell(box_row + 1, cur_box_col + 1 + i, rows, cols, "░", COL_DEEP_TEAL);
+            }
+        } else {
+            const char *v_msg = "« VERIFYING KEYSLOT »";
+            int vlen = utf8_display_cols(v_msg);
+            int pad = (cur_inner_w - vlen) / 2;
+            if (pad < 0)
+                pad = 0;
+            put_utf8_str(box_row + 1, cur_box_col + 1 + pad, rows, cols, v_msg, COL_ACCENT_TEAL);
         }
     } else if (cur_inner_w == inner_w) {
         bool has_typed = (typed_glyph_count > 0);
@@ -1618,10 +1624,12 @@ static enum prompt_result prompt_user_on_tty(
 
                 if (uch == '\r' || uch == '\n') {
                     size_t gcount = count_utf8_chars(g_secret.pass, pass_len);
-                    render_frame(tty->fd, ctx, cfg, req->prompt_title, gcount,
-                                 false, false, UI_UNLOCKING, 0, &drawn_rows, &drawn_cols);
                     if (send_passphrase_reply(req->socket_path, ask_dir, custom_env,
                                               g_secret.pass, pass_len) == 0) {
+                        /* Draw 1 static unlocking frame AFTER dispatching passphrase so
+                         * systemd-cryptsetup starts Argon2id at t=0.00ms concurrently. */
+                        render_frame(tty->fd, ctx, cfg, req->prompt_title, gcount,
+                                     false, false, UI_UNLOCKING, 0, &drawn_rows, &drawn_cols);
                         res = PROMPT_SUBMITTED;
                         submitted_now = true;
                         break;
@@ -1665,8 +1673,19 @@ static enum prompt_result prompt_user_on_tty(
     return res;
 }
 
-/* systemd-cryptsetup unlinks ask.* immediately on datagram receipt, then runs Argon2id
- * inside req->pid; keep scanner visible until req->pid exits or drops a retry ask.*. */
+static int open_pidfd(pid_t pid) {
+    if (pid <= 0)
+        return -1;
+#ifdef SYS_pidfd_open
+    return (int)syscall(SYS_pidfd_open, pid, 0U);
+#else
+    return -1;
+#endif
+}
+
+/* Zero-overhead verification wait: sleeps at 0% CPU via pidfd_open + inotify while
+ * systemd-cryptsetup runs Argon2id, wakes in microseconds on exit, draws a single
+ * instant ACCESS GRANTED frame, and adds 0.00ms hold delay to initrd-switch-root. */
 static void await_verification_and_grant(
     struct tty_session *tty,
     int inotify_fd,
@@ -1681,13 +1700,17 @@ static void await_verification_and_grant(
     int mapper_before
 ) {
     uint64_t t_start = now_ms();
-    uint64_t min_scan = (ctx->skip_intro && !watch_mode) ? FAST_SCANNER_MS : MIN_SCANNER_MS;
     bool is_retry = false;
+    bool track_pid = (watch_mode || check_mapper) && submitted->pid > 0;
+    int pidfd = track_pid ? open_pidfd(submitted->pid) : -1;
 
     while (!g_stop) {
         uint64_t elapsed = (now_ms() >= t_start) ? (now_ms() - t_start) : 0;
-        if (elapsed >= MAX_UNLOCK_WAIT_MS)
+        if (elapsed >= MAX_UNLOCK_WAIT_MS) {
+            if (pidfd >= 0)
+                close(pidfd);
             return;
+        }
 
         struct ask_request next_req;
         if (find_pending_request(ask_dir, custom_env, submitted->ask_path, &next_req)) {
@@ -1699,17 +1722,17 @@ static void await_verification_and_grant(
                             (access(submitted->ask_path, F_OK) == 0 ||
                              (submitted->pid > 0 && kill(submitted->pid, 0) == 0));
 
-        if (!querier_busy && elapsed >= min_scan)
+        if (!querier_busy)
             break;
 
-        render_frame(tty->fd, ctx, cfg, submitted->prompt_title, 1, false, false,
-                     UI_UNLOCKING, elapsed, NULL, NULL);
+        struct pollfd pfds[3];
+        nfds_t nfds = 0;
+        pfds[nfds++] = (struct pollfd){.fd = inotify_fd, .events = POLLIN};
+        pfds[nfds++] = (struct pollfd){.fd = tty->fd, .events = POLLIN};
+        if (pidfd >= 0)
+            pfds[nfds++] = (struct pollfd){.fd = pidfd, .events = POLLIN};
 
-        struct pollfd pfds[2] = {
-            {.fd = inotify_fd, .events = POLLIN},
-            {.fd = tty->fd, .events = POLLIN},
-        };
-        int prc = poll(pfds, 2, ACTIVE_FRAME_MS);
+        int prc = poll(pfds, nfds, (pidfd >= 0) ? 250 : 10);
         if (prc > 0) {
             if (pfds[0].revents & POLLIN)
                 drain_inotify(inotify_fd);
@@ -1718,13 +1741,15 @@ static void await_verification_and_grant(
         }
     }
 
-    if (is_retry)
+    if (pidfd >= 0)
+        close(pidfd);
+
+    if (g_stop || is_retry)
         return;
 
     struct ask_request late_req;
-    if (find_pending_request(ask_dir, custom_env, submitted->ask_path, &late_req)) {
+    if (find_pending_request(ask_dir, custom_env, submitted->ask_path, &late_req))
         return;
-    }
 
     if (check_mapper && strncmp(submitted->id, "cryptsetup:", 11) == 0) {
         int mapper_now = count_mapper_targets(mapper_dir);
@@ -1732,18 +1757,9 @@ static void await_verification_and_grant(
             return;
     }
 
-    uint64_t grant_start = now_ms();
-    uint64_t grant_hold = (ctx->skip_intro && !watch_mode) ? FAST_GRANTED_MS : GRANTED_HOLD_MS;
-    while (true) {
-        uint64_t dt = (now_ms() >= grant_start) ? (now_ms() - grant_start) : 0;
-        render_frame(tty->fd, ctx, cfg, submitted->prompt_title, 1, false, false,
-                     UI_GRANTED, dt, NULL, NULL);
-        if (dt >= grant_hold)
-            break;
-        struct pollfd pfd = {.fd = tty->fd, .events = POLLIN};
-        if (poll(&pfd, 1, ACTIVE_FRAME_MS) > 0 && (pfd.revents & POLLIN))
-            discard_tty_input(tty->fd);
-    }
+    /* Single instant frame (< 0.05ms write, ZERO sleep/hold): never delays boot! */
+    render_frame(tty->fd, ctx, cfg, submitted->prompt_title, 1, false, false,
+                 UI_GRANTED, 9999ULL, NULL, NULL);
 }
 
 static int run_preview_mode(

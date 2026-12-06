@@ -1084,6 +1084,113 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                 os.close(slave_m)
                 recv_sock.close()
 
+            # 3) Zero-delay unlock contract: default config (no --no-intro) must add ZERO hold ms
+            #    after worker finishes (< 80ms end-to-end process exit), while keeping failed animation!
+            sck_fast = ask_dir / "sck.fast"
+            fast_sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            fast_sock.bind(str(sck_fast))
+            fast_sock.settimeout(5.0)
+
+            fast_worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+            ask_fast1 = ask_dir / "ask.fast1"
+            ask_fast1.write_text(
+                f"[Ask]\nPID={fast_worker.pid}\nSocket={sck_fast}\n"
+                "Id=cryptsetup:/dev/nvme0n1p2\nMessage=Unlock:\n",
+                encoding="utf-8",
+            )
+
+            master_f, slave_f = pty.openpty()
+            fcntl.ioctl(slave_f, termios.TIOCSWINSZ, struct.pack("HHHH", 48, 170, 1366, 768))
+            proc_f = subprocess.Popen(
+                [
+                    str(bin_path),
+                    "--watch",
+                    f"--config={configs.file_path('etc/archrelius.conf')}",
+                    f"--tty={os.ttyname(slave_f)}",
+                    f"--ask-dir={ask_dir}",
+                    f"--mapper-dir={mapper_dir}",
+                ]
+            )
+            try:
+                buf_f = bytearray()
+                deadline = time.time() + 1.0
+                while time.time() < deadline:
+                    r, _, _ = select.select([master_f], [], [], 0.03)
+                    if r:
+                        buf_f.extend(os.read(master_f, 65536))
+                        if "Enter passphrase for /dev/nvme0n1p2:" in buf_f.decode("utf-8", "replace"):
+                            break
+
+                # Simulate WRONG password first -> retry ask.fast2 must trigger red FAILED animation!
+                os.write(master_f, b"BadPass\n")
+                self.assertEqual(fast_sock.recv(64), b"+BadPass")
+                ask_fast1.unlink()
+                ask_fast2 = ask_dir / "ask.fast2"
+                ask_fast2.write_text(
+                    f"[Ask]\nPID={fast_worker.pid}\nSocket={sck_fast}\n"
+                    "Id=cryptsetup:/dev/nvme0n1p2\nMessage=Unlock:\n",
+                    encoding="utf-8",
+                )
+
+                err_buf = bytearray()
+                deadline = time.time() + 1.0
+                while time.time() < deadline:
+                    r, _, _ = select.select([master_f], [], [], 0.03)
+                    if r:
+                        err_buf.extend(os.read(master_f, 65536))
+                        if "Incorrect passphrase, try again." in err_buf.decode("utf-8", "replace"):
+                            break
+                self.assertIn("Incorrect passphrase, try again.", err_buf.decode("utf-8", "replace"))
+
+                # Now submit CORRECT password -> create 2nd mapper target & terminate worker,
+                # then send SIGTERM (simulating initrd-switch-root.target) immediately:
+                # process MUST exit in < 80ms (proving 680ms GRANTED_HOLD_MS & 420ms MIN_SCANNER_MS are gone!)
+                os.write(master_f, b"GoodPass\n")
+                self.assertEqual(fast_sock.recv(64), b"+GoodPass")
+                ask_fast2.unlink()
+                (mapper_dir / "unlocked2").write_text("", encoding="utf-8")
+                t0 = time.monotonic()
+                fast_worker.terminate()
+                fast_worker.wait(timeout=1)
+
+                # Wait until instant ACCESS GRANTED frame arrives on PTY (must be immediate via pidfd)
+                ok_buf = bytearray()
+                while time.monotonic() - t0 < 0.25:
+                    r, _, _ = select.select([master_f], [], [], 0.005)
+                    if r:
+                        ok_buf.extend(os.read(master_f, 65536))
+                        if "ACCESS GRANTED" in ok_buf.decode("utf-8", "replace"):
+                            break
+                unlock_latency_ms = (time.monotonic() - t0) * 1000.0
+                self.assertIn("ACCESS GRANTED", ok_buf.decode("utf-8", "replace"))
+                self.assertLess(
+                    unlock_latency_ms,
+                    80.0,
+                    f"Unlock detection took {unlock_latency_ms:.1f}ms (expected < 80ms via pidfd with 0ms scanner hold)",
+                )
+
+                # Send SIGTERM right as ACCESS GRANTED appears (just like systemd initrd-switch-root.target):
+                # must NOT block in a 680ms GRANTED_HOLD_MS loop!
+                t_term = time.monotonic()
+                proc_f.terminate()
+                self.assertEqual(proc_f.wait(timeout=1), 0)
+                term_latency_ms = (time.monotonic() - t_term) * 1000.0
+                self.assertLess(
+                    term_latency_ms,
+                    80.0,
+                    f"SIGTERM exit took {term_latency_ms:.1f}ms (was blocked by GRANTED_HOLD_MS!)",
+                )
+            finally:
+                if fast_worker.poll() is None:
+                    fast_worker.kill()
+                    fast_worker.wait(timeout=2)
+                if proc_f.poll() is None:
+                    proc_f.kill()
+                    proc_f.wait(timeout=2)
+                os.close(master_f)
+                os.close(slave_f)
+                fast_sock.close()
+
 
 class HardwareAndAdditionalPlanTests(unittest.TestCase):
     def test_hardware_detect_enforces_strict_intel_only_and_supports_i915_xe_hybrid_hidpi(self) -> None:
@@ -1457,6 +1564,57 @@ Installed Size  : 36.00 MiB
         self.assertEqual(new_cnt, 1)
         self.assertAlmostEqual(total_dl, 72.5, places=1)
         self.assertAlmostEqual(total_inst, 245.0, places=1)
+
+    def test_enable_services_skips_thermald_on_vm_and_enables_on_bare_metal(self) -> None:
+        vm_cmds: list[list[str]] = []
+        hw_cmds: list[list[str]] = []
+        vm_hw = hardware.HardwareProfile(cpu_vendor="intel", gpus=frozenset({"vm"}), is_vm=True)
+        metal_hw = hardware.HardwareProfile(
+            cpu_vendor="intel",
+            gpus=frozenset({"intel"}),
+            intel_drm_driver="xe",
+            is_vm=False,
+        )
+        with mock.patch.object(system, "chroot", side_effect=lambda cmd, **_kw: vm_cmds.append(cmd)):
+            system.enable_services(vm_hw)
+        with mock.patch.object(system, "chroot", side_effect=lambda cmd, **_kw: hw_cmds.append(cmd)):
+            system.enable_services(metal_hw)
+
+        self.assertNotIn(["systemctl", "enable", "thermald.service"], vm_cmds)
+        self.assertIn(["systemctl", "enable", "dnscrypt-proxy.service"], vm_cmds)
+        self.assertIn(["systemctl", "enable", "thermald.service"], hw_cmds)
+
+    def test_nvim_clone_without_sudoedit_lua_writes_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake_chroot(cmd: list[str], **_kwargs):
+                if cmd[:2] == ["git", "clone"] and configs.NVIM_REPO_URL in cmd:
+                    (Path(tmp) / cmd[4].lstrip("/")).mkdir(parents=True, exist_ok=True)
+                return ui.Result(" ".join(cmd), 0, "", "")
+
+            prev_dry_run = ui.DRY_RUN
+            ui.DRY_RUN = False
+            try:
+                with (
+                    mock.patch.object(system, "TARGET", tmp),
+                    mock.patch.object(system, "chroot", side_effect=fake_chroot),
+                ):
+                    system.inject_user_configs("alice", "archbox")
+            finally:
+                ui.DRY_RUN = prev_dry_run
+
+            sudoedit = Path(tmp) / "home" / "alice" / ".config" / "nvim" / "sudoedit.lua"
+            self.assertTrue(sudoedit.is_file())
+            self.assertIn("sudoedit", sudoedit.read_text(encoding="utf-8"))
+
+    def test_cargo_config_enables_sccache_and_mold_without_hardcoded_jobs(self) -> None:
+        dev_pkgs = system.INSTALL_PHASES["Terminal, Shell, Core Utilities & Development"]
+        self.assertIn("sccache", dev_pkgs)
+        self.assertIn("mold", dev_pkgs)
+        cargo_cfg = configs.load_file("home/.local/share/cargo/config.toml")
+        self.assertIn('rustc-wrapper = "/usr/bin/sccache"', cargo_cfg)
+        self.assertIn("-fuse-ld=mold", cargo_cfg)
+        self.assertIn('debug = "line-tables-only"', cargo_cfg)
+        self.assertNotIn("jobs =", cargo_cfg)
 
 
 if __name__ == "__main__":

@@ -55,7 +55,7 @@ def patch_conf_kv(text: str, key: str, value: str) -> str:
     escaped = re.escape(key)
     return patch_line(
         text,
-        rf"^#?\s*{escaped}\s*=.*$",
+        rf"^#?[ \t]*{escaped}[ \t]*=.*$",
         f"{key}={value}",
         append_if_missing=True,
     )
@@ -63,22 +63,22 @@ def patch_conf_kv(text: str, key: str, value: str) -> str:
 
 def patch_pacman_conf(text: str, *, enable_multilib: bool = False) -> str:
     """Enable standard QoL options (and optionally [multilib]) in pacman.conf."""
-    text = patch_line(text, r"^#?\s*Color\s*$", "Color", anchor=r"^\[options\]\s*$")
-    text = patch_line(text, r"^#?\s*ILoveCandy\s*$", "ILoveCandy", anchor=r"^Color\s*$")
-    text = patch_line(text, r"^#?\s*CheckSpace\s*$", "CheckSpace", anchor=r"^ILoveCandy\s*$")
+    text = patch_line(text, r"^#?[ \t]*Color[ \t]*$", "Color", anchor=r"^\[options\][ \t]*$")
+    text = patch_line(text, r"^#?[ \t]*ILoveCandy[ \t]*$", "ILoveCandy", anchor=r"^Color[ \t]*$")
+    text = patch_line(text, r"^#?[ \t]*CheckSpace[ \t]*$", "CheckSpace", anchor=r"^ILoveCandy[ \t]*$")
     text = patch_line(
-        text, r"^#?\s*VerbosePkgLists\s*$", "VerbosePkgLists", anchor=r"^CheckSpace\s*$"
+        text, r"^#?[ \t]*VerbosePkgLists[ \t]*$", "VerbosePkgLists", anchor=r"^CheckSpace[ \t]*$"
     )
     text = patch_line(
         text,
-        r"^#?\s*ParallelDownloads\s*=.*$",
+        r"^#?[ \t]*ParallelDownloads[ \t]*=.*$",
         "ParallelDownloads = 5",
-        anchor=r"^VerbosePkgLists\s*$",
+        anchor=r"^VerbosePkgLists[ \t]*$",
     )
 
     if enable_multilib:
         # Uncomment standard Arch [multilib] block if commented, without duplicating.
-        if not re.search(r"^\[multilib\]\s*$", text, flags=re.MULTILINE):
+        if not re.search(r"^\[multilib\][ \t]*$", text, flags=re.MULTILINE):
             commented_block = re.compile(
                 r"^#\[multilib\][ \t]*\n#Include[ \t]*=[ \t]*/etc/pacman\.d/mirrorlist[ \t]*$",
                 flags=re.MULTILINE,
@@ -98,36 +98,64 @@ def patch_pacman_conf(text: str, *, enable_multilib: bool = False) -> str:
 
 
 def patch_dnscrypt_toml(text: str) -> str:
-    """Patch only required keys in upstream /etc/dnscrypt-proxy/dnscrypt-proxy.toml."""
-    updates = [
+    """Patch only required keys in the global section of ``/etc/dnscrypt-proxy/dnscrypt-proxy.toml``."""
+    section_match = re.search(
+        r"^[ \t]*\[[A-Za-z0-9_.-]+\][ \t]*(?:#.*)?$",
+        text,
+        flags=re.MULTILINE,
+    )
+    if section_match is not None:
+        global_part = text[: section_match.start()]
+        rest = text[section_match.start() :]
+    else:
+        global_part = text
+        rest = ""
+
+    updates: list[tuple[str, str, bool]] = [
         (
-            r"^#?\s*server_names\s*=.*$",
-            "server_names = ['quad9-doh-ip4-port443-filter-pri', 'mullvad-doh']",
+            r"^#?[ \t]*server_names[ \t]*=.*$",
+            "server_names = ['quad9-doh-ip4-port443-filter-pri', 'cloudflare-security']",
+            True,
         ),
         (
-            r"^#?\s*listen_addresses\s*=.*$",
+            r"^#?[ \t]*listen_addresses[ \t]*=.*$",
             "listen_addresses = ['127.0.0.1:5300']",
+            True,
         ),
-        (r"^#?\s*ipv6_servers\s*=.*$", "ipv6_servers = false"),
-        (r"^#?\s*require_nofilter\s*=.*$", "require_nofilter = false"),
-        (r"^#?\s*use_syslog\s*=.*$", "use_syslog = true"),
+        (r"^#?[ \t]*ipv6_servers[ \t]*=.*$", "ipv6_servers = false", True),
+        (r"^#?[ \t]*require_dnssec[ \t]*=.*$", "require_dnssec = true", True),
+        (r"^#?[ \t]*require_nolog[ \t]*=.*$", "require_nolog = true", True),
+        (r"^#?[ \t]*require_nofilter[ \t]*=.*$", "require_nofilter = false", True),
         (
-            r"^#?\s*bootstrap_resolvers\s*=.*$",
-            "bootstrap_resolvers = ['9.9.9.9:53', '149.112.112.112:53']",
+            r"^#?[ \t]*log_file[ \t]*=.*$",
+            "# log_file = '/var/log/dnscrypt-proxy/dnscrypt-proxy.log'",
+            False,
         ),
-        (r"^#?\s*ignore_system_dns\s*=.*$", "ignore_system_dns = true"),
-        (r"^#?\s*netprobe_address\s*=.*$", "netprobe_address = '9.9.9.9:53'"),
-        (r"^#?\s*block_ipv6\s*=.*$", "block_ipv6 = true"),
+        (r"^#?[ \t]*use_syslog[ \t]*=.*$", "use_syslog = true", True),
+        (
+            r"^#?[ \t]*bootstrap_resolvers[ \t]*=.*$",
+            "bootstrap_resolvers = ['9.9.9.9:53', '149.112.112.112:53']",
+            True,
+        ),
+        (r"^#?[ \t]*ignore_system_dns[ \t]*=.*$", "ignore_system_dns = true", True),
+        (r"^#?[ \t]*netprobe_address[ \t]*=.*$", "netprobe_address = '9.9.9.9:53'", True),
+        (r"^#?[ \t]*block_ipv6[ \t]*=.*$", "block_ipv6 = true", True),
+        (r"^#?[ \t]*cache_min_ttl[ \t]*=.*$", "cache_min_ttl = 60", True),
     ]
-    for pattern, replacement in updates:
-        text = patch_line(text, pattern, replacement, append_if_missing=True)
-    return text
+    for pattern, replacement, append_if_missing in updates:
+        global_part = patch_line(
+            global_part,
+            pattern,
+            replacement,
+            append_if_missing=append_if_missing,
+        )
+    return global_part + rest
 
 
 def patch_linux_preset(text: str, *, fallback: bool = True) -> str:
     """Switch /etc/mkinitcpio.d/linux.preset to UKI mode via targeted line edits."""
     presets_val = "PRESETS=('default' 'fallback')" if fallback else "PRESETS=('default')"
-    text = patch_line(text, r"^#?\s*PRESETS=.*$", presets_val)
+    text = patch_line(text, r"^#?[ \t]*PRESETS=.*$", presets_val)
 
     # Comment out legacy initramfs images so only UKIs are produced.
     text = re.sub(
@@ -147,13 +175,13 @@ def patch_linux_preset(text: str, *, fallback: bool = True) -> str:
 
     text = patch_line(
         text,
-        r"^#?\s*default_uki=.*$",
+        r"^#?[ \t]*default_uki=.*$",
         'default_uki="/boot/EFI/Linux/arch-linux.efi"',
         anchor=r"^#?default_image=.*$",
     )
     text = patch_line(
         text,
-        r"^#?\s*default_options=.*$",
+        r"^#?[ \t]*default_options=.*$",
         'default_options=""',
         anchor=r"^default_uki=.*$",
     )
@@ -161,13 +189,13 @@ def patch_linux_preset(text: str, *, fallback: bool = True) -> str:
     if fallback:
         text = patch_line(
             text,
-            r"^#?\s*fallback_uki=.*$",
+            r"^#?[ \t]*fallback_uki=.*$",
             'fallback_uki="/boot/EFI/Linux/arch-linux-fallback.efi"',
             anchor=r"^#?fallback_image=.*$",
         )
         text = patch_line(
             text,
-            r"^#?\s*fallback_options=.*$",
+            r"^#?[ \t]*fallback_options=.*$",
             'fallback_options="-S autodetect,sd-archrelius"',
             anchor=r"^fallback_uki=.*$",
         )
@@ -198,9 +226,9 @@ def patch_snapper_config(text: str) -> str:
 
 def patch_loader_conf(text: str) -> str:
     """Ensure hardened systemd-boot /boot/loader/loader.conf directives."""
-    text = patch_line(text, r"^#?\s*timeout\s+.*$", "timeout 3")
-    text = patch_line(text, r"^#?\s*console-mode\s+.*$", "console-mode max")
-    text = patch_line(text, r"^#?\s*editor\s+.*$", "editor no")
+    text = patch_line(text, r"^#?[ \t]*timeout[ \t]+.*$", "timeout 3")
+    text = patch_line(text, r"^#?[ \t]*console-mode[ \t]+.*$", "console-mode max")
+    text = patch_line(text, r"^#?[ \t]*editor[ \t]+.*$", "editor no")
     return text
 
 

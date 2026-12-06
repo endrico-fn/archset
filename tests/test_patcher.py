@@ -49,30 +49,46 @@ Include = /etc/pacman.d/mirrorlist
     def test_patch_dnscrypt_toml_targets_only_expected_keys(self) -> None:
         sample = """\
 # Keep this header comment
+
 # server_names = ['scaleway-fr', 'google']
+
 listen_addresses = ['127.0.0.1:53']
 max_clients = 250
 ipv6_servers = true
-require_dnssec = true
-require_nolog = true
+require_dnssec = false
+require_nolog = false
 require_nofilter = true
+log_file = '/var/log/dnscrypt-proxy/dnscrypt-proxy.log'
 use_syslog = false
 bootstrap_resolvers = ['9.9.9.11:53', '1.1.1.1:53']
 ignore_system_dns = false
 netprobe_address = '9.9.9.11:53'
 block_ipv6 = false
+cache_min_ttl = 2400
+
+[local_doh]
+# listen_addresses = ['127.0.0.1:3000']
+
+[blocked_names]
+# log_file = '/var/log/dnscrypt-proxy/blocked-names.log'
 """
         patched = patcher.patch_dnscrypt_toml(sample)
         self.assertIn("# Keep this header comment", patched)
         self.assertIn("max_clients = 250", patched)
         self.assertIn("require_dnssec = true", patched)
+        self.assertIn("require_nolog = true", patched)
         self.assertIn(
-            "server_names = ['quad9-doh-ip4-port443-filter-pri', 'mullvad-doh']",
+            "server_names = ['quad9-doh-ip4-port443-filter-pri', 'cloudflare-security']",
             patched,
         )
+        self.assertNotIn("mullvad-doh", patched)
         self.assertIn("listen_addresses = ['127.0.0.1:5300']", patched)
         self.assertIn("ipv6_servers = false", patched)
         self.assertIn("require_nofilter = false", patched)
+        self.assertIn(
+            "# log_file = '/var/log/dnscrypt-proxy/dnscrypt-proxy.log'",
+            patched,
+        )
         self.assertIn("use_syslog = true", patched)
         self.assertIn(
             "bootstrap_resolvers = ['9.9.9.9:53', '149.112.112.112:53']",
@@ -81,6 +97,9 @@ block_ipv6 = false
         self.assertIn("ignore_system_dns = true", patched)
         self.assertIn("netprobe_address = '9.9.9.9:53'", patched)
         self.assertIn("block_ipv6 = true", patched)
+        self.assertIn("cache_min_ttl = 60", patched)
+        self.assertIn("# listen_addresses = ['127.0.0.1:3000']", patched)
+        self.assertIn("# log_file = '/var/log/dnscrypt-proxy/blocked-names.log'", patched)
         # Idempotent
         self.assertEqual(patched, patcher.patch_dnscrypt_toml(patched))
 
