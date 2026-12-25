@@ -1,0 +1,2 @@
+# Prevent automatic execution of untrusted npm postinstall/lifecycle scripts
+ignore-scripts=true

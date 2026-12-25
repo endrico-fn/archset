@@ -39,17 +39,16 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
         mk_dropin = configs.load_file(configs.MKINITCPIO_DROPIN_SRC)
         self.assertIn("systemd", mk_dropin)
         self.assertIn("sd-encrypt", mk_dropin)
-        self.assertIn("sd-archrelius", mk_dropin)
+        self.assertIn("sd-luks-askpw", mk_dropin)
         self.assertIn("sd-vconsole", mk_dropin)
         self.assertNotIn("udev", mk_dropin)
 
-        sd_hook = configs.load_file("etc/initcpio/install/sd-archrelius")
-        self.assertIn("add_binary /usr/local/lib/systemd/archrelius-askpw", sd_hook)
+        sd_hook = configs.load_file("etc/initcpio/install/sd-luks-askpw")
+        self.assertIn("add_binary /usr/local/lib/systemd/luks-askpw", sd_hook)
         self.assertIn("add_systemd_drop_in systemd-ask-password-console.service", sd_hook)
 
-        i915 = configs.load_file("etc/modprobe.d/i915.conf")
-        self.assertNotIn("fastboot", i915)
-        self.assertIn("enable_fbc=1", i915)
+        # i915.conf removed to prevent TAINT_USER=64 (enable_fbc is auto-managed by i915)
+        self.assertFalse(configs.file_path("etc/modprobe.d/i915.conf").exists())
 
     def test_cmdline_root_uses_sd_encrypt_luks_uuid_not_partuuid(self) -> None:
         sample_uuid = "11111111-2222-3333-4444-555555555555"
@@ -72,6 +71,7 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
             "slab_nomerge",
             "vsyscall=none",
             "randomize_kstack_offset=on",
+            "page_alloc.shuffle=1",
         ):
             self.assertIn(token, sec_cmdline)
 
@@ -108,9 +108,12 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
         self.assertIn("vm.swappiness                                                           = 80", sysctl_conf)
         self.assertIn("kernel.unprivileged_bpf_disabled                                        = 1", sysctl_conf)
         self.assertIn("kernel.yama.ptrace_scope                                                = 1", sysctl_conf)
-        self.assertIn("vm.mmap_rnd_bits                                                        = 32", sysctl_conf)
+        self.assertIn("vm.mmap_rnd_bits                                                        = 28", sysctl_conf)
         self.assertIn("vm.mmap_rnd_compat_bits                                                 = 16", sysctl_conf)
         self.assertIn("net.ipv4.conf.all.log_martians                                          = 1", sysctl_conf)
+        self.assertIn("net.ipv4.conf.all.secure_redirects                                      = 0", sysctl_conf)
+        self.assertIn("dev.tty.legacy_tiocsti                                                  = 0", sysctl_conf)
+        self.assertIn("vm.unprivileged_userfaultfd                                             = 0", sysctl_conf)
         self.assertIn("net.ipv4.conf.all.drop_unicast_in_l2_multicast                          = 1", sysctl_conf)
         self.assertIn("net.ipv6.conf.all.accept_redirects                                      = 0", sysctl_conf)
 
@@ -122,7 +125,29 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
         self.assertIn("DevicePolicy=closed", wpa_sandbox)
         self.assertIn("DeviceAllow=/dev/rfkill rw", wpa_sandbox)
         self.assertIn("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW", wpa_sandbox)
+        self.assertIn("ReadWritePaths=-/proc/sys/net/ipv4/conf", wpa_sandbox)
+        self.assertIn("ReadWritePaths=-/proc/sys/net/ipv6/conf", wpa_sandbox)
         self.assertNotIn("PrivateDevices=true", wpa_sandbox)
+
+        resolved_dropin = configs.load_file("etc/systemd/resolved.conf.d/10-dnscrypt.conf")
+        self.assertIn("Cache=no", resolved_dropin)
+
+        polkit_rule = configs.load_file("etc/polkit-1/rules.d/10-wheel-auth.rules")
+        self.assertIn("AUTH_ADMIN_KEEP", polkit_rule)
+        self.assertIn("org.freedesktop.NetworkManager.settings.modify.system", polkit_rule)
+
+        strip_hook = configs.load_file("etc/pacman.d/hooks/99-security-strip-caps-suid.hook")
+        self.assertIn("usr/bin/btop", strip_hook)
+        self.assertIn("setcap -r /usr/bin/btop", strip_hook)
+
+        npmrc = configs.load_file("home/.config/npm/npmrc")
+        self.assertIn("ignore-scripts=true", npmrc)
+
+        zshenv = configs.load_file("home/.config/zsh/.zshenv")
+        self.assertLess(zshenv.index("$path"), zshenv.index('"$HOME/.local/bin"'))
+
+        kitty_conf = configs.load_file("home/.config/kitty/kitty.conf")
+        self.assertIn("copy_on_select   no", kitty_conf)
 
         audit_rules = configs.load_file("etc/audit/rules.d/30-archset.rules")
         active_audit = [
@@ -151,8 +176,10 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
             self.assertIn(f"install {mod} /usr/bin/false", mod_bl_active)
         self.assertFalse(any("usb-storage" in l for l in mod_bl_active))
 
+        self.assertIn("Defaults use_pty", configs.SUDOERS_HARDENING)
         self.assertIn("Defaults umask = 0022", configs.SUDOERS_UMASK)
         self.assertIn("Defaults umask_override", configs.SUDOERS_UMASK)
+        self.assertIn("sbctl", system.BASE_PACKAGES)
 
         self.assertIn("audit", system.INSTALL_PHASES["Network, Wi-Fi, Bluetooth & Security"])
         self.assertIn("auditd.service", system.REQUIRED_SERVICES)
@@ -175,14 +202,17 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
                 "etc/udev/rules.d/50-usb-hid-nosuspend.rules",
                 "etc/nftables.conf",
                 "etc/sysctl.d/99-knsfd.conf",
+                "etc/sudoers.d/10-hardening",
                 "etc/sudoers.d/20-umask",
+                "etc/polkit-1/rules.d/10-wheel-auth.rules",
+                "etc/pacman.d/hooks/99-security-strip-caps-suid.hook",
                 "etc/audit/rules.d/30-archset.rules",
                 "etc/security/limits.d/10-coredump.conf",
                 "etc/modprobe.d/blacklist-unused.conf",
-                "etc/archrelius.conf",
-                "etc/initcpio/install/sd-archrelius",
-                "usr/local/src/archrelius-askpw.c",
-                "usr/local/lib/systemd/archrelius-askpw",
+                "etc/luks-askpw.conf",
+                "etc/initcpio/install/sd-luks-askpw",
+                "usr/local/src/luks-askpw.c",
+                "usr/local/lib/systemd/luks-askpw",
                 "etc/systemd/system/wpa_supplicant.service.d/10-hardening.conf",
                 "etc/systemd/resolved.conf.d/10-dnscrypt.conf",
                 "etc/NetworkManager/dispatcher.d/10-enforce-no-ipv6.sh",
@@ -194,6 +224,7 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
                 "home/alice/.local/share/cargo/config.toml",
                 "home/alice/.config/git/config",
                 "home/alice/.config/kitty/kitty.conf",
+                "home/alice/.config/npm/npmrc",
                 "home/alice/.config/kdeglobals",
                 "home/alice/.local/share/color-schemes/BreezeDarkMod.colors",
                 "home/alice/.config/starship.toml",
@@ -313,6 +344,28 @@ class GuardsAndLoggingTests(unittest.TestCase):
             log_text = logs[0].read_text(encoding="utf-8")
             self.assertIn("pacman -S --needed --noconfirm", log_text)
             self.assertIn("steam", log_text)
+            self.assertIn("flatpak override --system --nosocket=x11 --socket=fallback-x11", log_text)
+
+    def test_secure_boot_dry_run_signs_ukis_and_fwupd_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "sb.lock"
+            rc = archset.main(
+                [
+                    "--secure-boot",
+                    "--dry-run",
+                    "--log-dir",
+                    tmp,
+                    "--lock-file",
+                    str(lock_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            logs = list(Path(tmp).glob("archset-*.log"))
+            self.assertEqual(len(logs), 1)
+            log_text = logs[0].read_text(encoding="utf-8")
+            self.assertIn("sbctl enroll-keys -m -f", log_text)
+            self.assertIn("sbctl sign -s /boot/EFI/Linux/arch-linux.efi", log_text)
+            self.assertIn("fwupdx64.efi.signed", log_text)
 
 
 class InstallOrderAndNeovimTests(unittest.TestCase):
@@ -480,12 +533,12 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
         self.assertIn("/home/alice/.config/nvim/sudoedit.lua", written_paths)
 
     @unittest.skipIf(shutil.which("gcc") is None, "gcc not available")
-    def test_archrelius_askpw_c_compiles_with_hardened_flags_and_handles_pty_socket(
+    def test_luks_askpw_c_compiles_with_hardened_flags_and_handles_pty_socket(
         self,
     ) -> None:
-        src = configs.file_path("usr/local/src/archrelius-askpw.c")
+        src = configs.file_path("usr/local/src/luks-askpw.c")
         with tempfile.TemporaryDirectory() as tmp:
-            bin_path = Path(tmp) / "archrelius-askpw"
+            bin_path = Path(tmp) / "luks-askpw"
             ask_dir = Path(tmp) / "ask-password"
             ask_dir.mkdir()
             sck_path = ask_dir / "sck.test"
@@ -549,6 +602,11 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                 text_ui = rendered.decode("utf-8", "replace")
                 self.assertIn("Enter passphrase for /dev/nvme0n1p2: ", text_ui)
                 self.assertIn("38;2;100;190;175m", text_ui)
+                self.assertIn(
+                    "1;38;2;255;255;255mThe quieter you become, the more you are able to hear.",
+                    text_ui,
+                )
+                self.assertNotIn("ARCHRELIUS", text_ui)
                 # Only the passphrase box itself may draw corner glyphs (no banner corner brackets)
                 self.assertEqual(text_ui.count("┌"), 1)
                 self.assertEqual(text_ui.count("┐"), 1)
@@ -605,10 +663,10 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                 notify_sock.close()
 
     @unittest.skipIf(shutil.which("gcc") is None, "gcc not available")
-    def test_archrelius_elf_hardening_and_systemd_dropin_sandbox(self) -> None:
-        src = configs.file_path("usr/local/src/archrelius-askpw.c")
+    def test_luks_askpw_elf_hardening_and_systemd_dropin_sandbox(self) -> None:
+        src = configs.file_path("usr/local/src/luks-askpw.c")
         with tempfile.TemporaryDirectory() as tmp:
-            bin_path = Path(tmp) / "archrelius-askpw"
+            bin_path = Path(tmp) / "luks-askpw"
             cc_cmd = [
                 arg
                 if arg not in (configs.ASKPW_SRC_DST, configs.ASKPW_BIN_DST)
@@ -637,10 +695,10 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                 if "GNU_STACK" in line:
                     self.assertNotIn("RWE", line)
 
-            # Execute sd-archrelius build() in a controlled shell harness
-            hook_path = configs.file_path("etc/initcpio/install/sd-archrelius")
-            conf_file = configs.file_path("etc/archrelius.conf")
-            self.assertTrue(conf_file.is_file(), "Missing default files/etc/archrelius.conf")
+            # Execute sd-luks-askpw build() in a controlled shell harness
+            hook_path = configs.file_path("etc/initcpio/install/sd-luks-askpw")
+            conf_file = configs.file_path("etc/luks-askpw.conf")
+            self.assertTrue(conf_file.is_file(), "Missing default files/etc/luks-askpw.conf")
 
             harness = f"""
             set -euo pipefail
@@ -655,8 +713,8 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
             }}
             source "{hook_path}"
             build_fn="$(declare -f build)"
-            build_fn="${{build_fn//\\/usr\\/local\\/lib\\/systemd\\/archrelius-askpw/{bin_path}}}"
-            build_fn="${{build_fn//\\/etc\\/archrelius.conf/{conf_file}}}"
+            build_fn="${{build_fn//\\/usr\\/local\\/lib\\/systemd\\/luks-askpw/{bin_path}}}"
+            build_fn="${{build_fn//\\/etc\\/luks-askpw.conf/{conf_file}}}"
             eval "$build_fn"
             build
             printf 'BINS:%s\\n' "${{added_bins[*]}}"
@@ -677,12 +735,12 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                 self.assertIn(directive, res.stdout)
 
     @unittest.skipIf(shutil.which("gcc") is None, "gcc not available")
-    def test_archrelius_real_boot_unlock_scanner_and_access_granted_without_echo_leak(
+    def test_luks_askpw_real_boot_unlock_scanner_and_access_granted_without_echo_leak(
         self,
     ) -> None:
-        src = configs.file_path("usr/local/src/archrelius-askpw.c")
+        src = configs.file_path("usr/local/src/luks-askpw.c")
         with tempfile.TemporaryDirectory() as tmp:
-            bin_path = Path(tmp) / "archrelius-askpw"
+            bin_path = Path(tmp) / "luks-askpw"
             ask_dir = Path(tmp) / "ask-password"
             ask_dir.mkdir()
             sck_path = ask_dir / "sck.real"
@@ -820,10 +878,10 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                 recv_sock.close()
 
     @unittest.skipIf(shutil.which("gcc") is None, "gcc not available")
-    def test_archrelius_conf_safe_customization_and_malformed_rejection(self) -> None:
-        src = configs.file_path("usr/local/src/archrelius-askpw.c")
+    def test_luks_askpw_conf_safe_customization_and_malformed_rejection(self) -> None:
+        src = configs.file_path("usr/local/src/luks-askpw.c")
         with tempfile.TemporaryDirectory() as tmp:
-            bin_path = Path(tmp) / "archrelius-askpw"
+            bin_path = Path(tmp) / "luks-askpw"
             ask_dir = Path(tmp) / "ask-password"
             ask_dir.mkdir()
             sck_path = ask_dir / "sck.cfg"
@@ -847,18 +905,19 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                     encoding="utf-8",
                 )
 
-                # 1) Custom declarative config: custom hex #58a6ff (88;166;255), custom label
+                # 1) Custom declarative config: custom quote, custom hex #58a6ff, custom compact_title
                 cfg_ok = Path(tmp) / "custom.conf"
                 cfg_ok.write_text(
                     "intro = false\n"
+                    'quote = "Custom intellectual quote for test."\n'
                     "accent_color = #58a6ff\n"
                     "highlight_color = #a5d6ff\n"
                     "compact_title = MYVAULT\n",
                     encoding="utf-8",
                 )
 
+                # 1a) Normal viewport (80x24) renders custom quote in plain white + custom RGB
                 master_fd, slave_fd = pty.openpty()
-                # Compact viewport (80x24) to verify custom compact_title + custom RGB
                 fcntl.ioctl(
                     slave_fd,
                     termios.TIOCSWINSZ,
@@ -881,14 +940,101 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                         if r:
                             out.extend(os.read(master_fd, 32768))
                             txt = out.decode("utf-8", "replace")
-                            if "MYVAULT" in txt and "Enter passphrase" in txt:
+                            if "Custom intellectual quote for test." in txt and "Enter passphrase" in txt:
                                 break
                     txt = out.decode("utf-8", "replace")
-                    self.assertIn("MYVAULT", txt)
+                    self.assertIn(
+                        "1;38;2;255;255;255mCustom intellectual quote for test.", txt
+                    )
                     self.assertIn("38;2;88;166;255m", txt)
                     self.assertIn("38;2;165;214;255m", txt)
                     os.write(master_fd, b"ok\n")
                     self.assertEqual(recv_sock.recv(64), b"+ok")
+                    self.assertEqual(proc.wait(timeout=3), 0)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    os.close(master_fd)
+                    os.close(slave_fd)
+
+                # 1b) Narrow viewport (34x24, narrower than quote + 4) falls back to compact_title (MYVAULT)
+                master_fd, slave_fd = pty.openpty()
+                fcntl.ioctl(
+                    slave_fd,
+                    termios.TIOCSWINSZ,
+                    struct.pack("HHHH", 24, 34, 272, 384),
+                )
+                proc = subprocess.Popen(
+                    [
+                        str(bin_path),
+                        "--query",
+                        f"--config={cfg_ok}",
+                        f"--tty={os.ttyname(slave_fd)}",
+                        f"--ask-dir={ask_dir}",
+                    ],
+                )
+                try:
+                    out = bytearray()
+                    deadline = time.time() + 1.2
+                    while time.time() < deadline:
+                        r, _, _ = select.select([master_fd], [], [], 0.05)
+                        if r:
+                            out.extend(os.read(master_fd, 32768))
+                            txt = out.decode("utf-8", "replace")
+                            if "MYVAULT" in txt and "Enter passphrase" in txt:
+                                break
+                    txt = out.decode("utf-8", "replace")
+                    self.assertIn("1;38;2;255;255;255mMYVAULT", txt)
+                    self.assertNotIn("Custom intellectual quote", txt)
+                    os.write(master_fd, b"narrow\n")
+                    self.assertEqual(recv_sock.recv(64), b"+narrow")
+                    self.assertEqual(proc.wait(timeout=3), 0)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    os.close(master_fd)
+                    os.close(slave_fd)
+
+                # 1c) banner = false hides the quote and compact_title completely
+                cfg_nobanner = Path(tmp) / "nobanner.conf"
+                cfg_nobanner.write_text(
+                    "intro = false\n"
+                    "banner = false\n"
+                    'quote = "Should be hidden"\n'
+                    "compact_title = HIDDEN\n",
+                    encoding="utf-8",
+                )
+                master_fd, slave_fd = pty.openpty()
+                fcntl.ioctl(
+                    slave_fd,
+                    termios.TIOCSWINSZ,
+                    struct.pack("HHHH", 24, 80, 640, 384),
+                )
+                proc = subprocess.Popen(
+                    [
+                        str(bin_path),
+                        "--query",
+                        f"--config={cfg_nobanner}",
+                        f"--tty={os.ttyname(slave_fd)}",
+                        f"--ask-dir={ask_dir}",
+                    ],
+                )
+                try:
+                    out = bytearray()
+                    deadline = time.time() + 1.2
+                    while time.time() < deadline:
+                        r, _, _ = select.select([master_fd], [], [], 0.05)
+                        if r:
+                            out.extend(os.read(master_fd, 32768))
+                            if "Enter passphrase" in out.decode("utf-8", "replace"):
+                                break
+                    txt = out.decode("utf-8", "replace")
+                    self.assertNotIn("Should be hidden", txt)
+                    self.assertNotIn("HIDDEN", txt)
+                    os.write(master_fd, b"nb\n")
+                    self.assertEqual(recv_sock.recv(64), b"+nb")
                     self.assertEqual(proc.wait(timeout=3), 0)
                 finally:
                     if proc.poll() is None:
@@ -902,6 +1048,7 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                 cfg_bad.write_text(
                     "theme = 9999\n"
                     "accent_color = $(reboot)\n"
+                    "quote = \x1b[2Jevil\n"
                     "compact_title = \x1b[2Jevil\n",
                     encoding="utf-8",
                 )
@@ -951,10 +1098,10 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                 recv_sock.close()
 
     @unittest.skipIf(shutil.which("gcc") is None, "gcc not available")
-    def test_archrelius_masked_feedback_multivolume_guard_fifo_and_preview(self) -> None:
-        src = configs.file_path("usr/local/src/archrelius-askpw.c")
+    def test_luks_askpw_masked_feedback_multivolume_guard_fifo_and_preview(self) -> None:
+        src = configs.file_path("usr/local/src/luks-askpw.c")
         with tempfile.TemporaryDirectory() as tmp:
-            bin_path = Path(tmp) / "archrelius-askpw"
+            bin_path = Path(tmp) / "luks-askpw"
             ask_dir = Path(tmp) / "ask-password"
             mapper_dir = Path(tmp) / "mapper"
             ask_dir.mkdir()
@@ -1105,7 +1252,7 @@ class InstallOrderAndNeovimTests(unittest.TestCase):
                 [
                     str(bin_path),
                     "--watch",
-                    f"--config={configs.file_path('etc/archrelius.conf')}",
+                    f"--config={configs.file_path('etc/luks-askpw.conf')}",
                     f"--tty={os.ttyname(slave_f)}",
                     f"--ask-dir={ask_dir}",
                     f"--mapper-dir={mapper_dir}",
@@ -1420,7 +1567,7 @@ class HardwareAndAdditionalPlanTests(unittest.TestCase):
             "Expected @home_snapshots mount in setup_snapper()",
         )
         self.assertIn(
-            ["chown", "root:wheel", "/.snapshots", "/home/.snapshots"],
+            ["chown", "root:root", "/.snapshots", "/home/.snapshots"],
             chroot_cmds,
         )
 
@@ -1487,13 +1634,13 @@ class HardwareAndAdditionalPlanTests(unittest.TestCase):
         self.assertEqual(removed, 1)
         self.assertIn(["efibootmgr", "-b", "0001", "-B"], efi_cmds)
 
-        # 3) export_backup creates 0600 tar.gz with archrelius.conf, WireGuard profiles & pkglist
+        # 3) export_backup creates 0600 tar.gz with luks-askpw.conf, WireGuard profiles & pkglist
         with tempfile.TemporaryDirectory() as tmp:
             fake_root = Path(tmp) / "sysroot"
             out_dir = Path(tmp) / "out"
             (fake_root / "etc/wireguard/profiles").mkdir(parents=True)
             (fake_root / "var/lib/importwgp").mkdir(parents=True)
-            (fake_root / "etc/archrelius.conf").write_text("accent_color = #64beaf\n", encoding="utf-8")
+            (fake_root / "etc/luks-askpw.conf").write_text("accent_color = #64beaf\n", encoding="utf-8")
             (fake_root / "etc/wireguard/profiles/sg1.conf").write_text("[Interface]\n", encoding="utf-8")
             (fake_root / "var/lib/importwgp/index.tsv").write_text("sg1\tSG#1\n", encoding="utf-8")
 
@@ -1512,7 +1659,7 @@ class HardwareAndAdditionalPlanTests(unittest.TestCase):
             self.assertEqual(oct(bundle.stat().st_mode & 0o777), "0o600")
             with tarfile.open(bundle, "r:gz") as tar:
                 names = set(tar.getnames())
-            self.assertIn("etc/archrelius.conf", names)
+            self.assertIn("etc/luks-askpw.conf", names)
             self.assertIn("etc/wireguard/profiles/sg1.conf", names)
             self.assertIn("var/lib/importwgp/index.tsv", names)
             self.assertIn("pkglist-explicit.txt", names)

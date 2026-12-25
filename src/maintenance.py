@@ -18,7 +18,7 @@ from . import additional, disk, ui
 EFI_BOOT_LABELS = ("linux boot manager", "arch linux")
 
 BACKUP_PATHS = (
-    "etc/archrelius.conf",
+    "etc/luks-askpw.conf",
     "etc/wireguard/profiles",
     "var/lib/importwgp/index.tsv",
 )
@@ -137,7 +137,7 @@ def export_backup(
     root_dir: str | Path = "/",
     hostname: str | None = None,
 ) -> Path:
-    """Create a mode-0600 migration bundle (WireGuard profiles, archrelius.conf, pkglist)."""
+    """Create a mode-0600 migration bundle (WireGuard profiles, luks-askpw.conf, pkglist)."""
     root_path = Path(root_dir)
     if root_path == Path("/") and os.geteuid() != 0 and not ui.DRY_RUN:
         raise ui.ArchsetError(
@@ -190,3 +190,67 @@ def export_backup(
 
     ui.ok(f"Migration backup exported to {bundle_path} (mode 0600)")
     return bundle_path
+
+
+SBCTL_SIGN_PATHS = (
+    "/boot/EFI/systemd/systemd-bootx64.efi",
+    "/boot/EFI/systemd/systemd-boot-fallbackx64.efi",
+    "/boot/EFI/BOOT/BOOTX64.EFI",
+    "/boot/EFI/Linux/arch-linux.efi",
+    "/boot/EFI/Linux/arch-linux-fallback.efi",
+)
+
+FWUPD_EFI_SRC = "/usr/lib/fwupd/efi/fwupdx64.efi"
+FWUPD_EFI_SIGNED = "/usr/lib/fwupd/efi/fwupdx64.efi.signed"
+
+
+def run_secure_boot() -> int:
+    """Safely enroll custom Secure Boot keys (-m -f) and sign UKIs & fwupd via sbctl."""
+    if os.geteuid() != 0 and not ui.DRY_RUN:
+        raise ui.ArchsetError(
+            "--secure-boot requires root privileges (run with sudo or pkexec)."
+        )
+    if not Path("/sys/firmware/efi/efivars").exists() and not ui.DRY_RUN:
+        raise ui.ArchsetError("UEFI efivars not available; Secure Boot requires UEFI mode.")
+
+    ui.info("Ensuring sbctl is installed")
+    ui.run(["pacman", "-S", "--needed", "--noconfirm", "sbctl"])
+
+    if ui.DRY_RUN or not (
+        Path("/var/lib/sbctl/keys").exists() or Path("/usr/share/secureboot/keys").exists()
+    ):
+        ui.info("Creating custom Secure Boot keys (sbctl create-keys)")
+        ui.run(["sbctl", "create-keys"])
+
+    status_res = ui.run(["sbctl", "status"], readonly=True, check=False)
+    in_setup_mode = "setup mode:\t✗ enabled" in status_res.stdout.lower() or (
+        "setup mode:" in status_res.stdout.lower() and "enabled" in status_res.stdout.lower()
+    )
+
+    if ui.DRY_RUN or in_setup_mode:
+        ui.info(
+            "Enrolling Secure Boot keys with Microsoft & OEM firmware certs (-m -f) "
+            "to protect PCIe Option ROMs"
+        )
+        ui.run(["sbctl", "enroll-keys", "-m", "-f"])
+    else:
+        ui.warn(
+            "UEFI is not in Setup Mode (keys may already be enrolled); skipping enroll-keys."
+        )
+
+    signed_count = 0
+    for efi_path in SBCTL_SIGN_PATHS:
+        if ui.DRY_RUN or Path(efi_path).is_file():
+            ui.run(["sbctl", "sign", "-s", efi_path])
+            signed_count += 1
+
+    if ui.DRY_RUN or Path(FWUPD_EFI_SRC).is_file():
+        ui.run(["sbctl", "sign", "-s", "-o", FWUPD_EFI_SIGNED, FWUPD_EFI_SRC])
+        signed_count += 1
+
+    ui.run(["sbctl", "verify"], check=False)
+    ui.ok(f"Secure Boot setup complete ({signed_count} EFI/UKI binary(ies) signed)")
+    ui.info(
+        "Next step: reboot into UEFI/BIOS setup, enable Secure Boot, and optionally set a BIOS Supervisor Password."
+    )
+    return 0

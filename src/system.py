@@ -32,6 +32,7 @@ BASE_PACKAGES = [
     "snap-pac",
     "pacman-contrib",
     "arch-audit",
+    "sbctl",
 ]
 
 # Subsequent structured package phases installed inside arch-chroot
@@ -68,6 +69,7 @@ INSTALL_PHASES: dict[str, list[str]] = {
         "power-profiles-daemon",
         "thermald",
         "fwupd",
+        "fwupd-efi",
     ],
     "Desktop Environment (KDE Plasma) & Fonts": [
         "plasma-desktop",
@@ -175,6 +177,7 @@ def build_install_phases(
         "power-profiles-daemon",
         *([] if profile.is_vm else ["thermald"]),
         "fwupd",
+        "fwupd-efi",
     ]
     dev_pkgs = [
         pkg
@@ -422,6 +425,7 @@ def create_user(username: str, user_password: str, root_password: str) -> None:
         input_data=f"{username}:{user_password}\nroot:{root_password}\n",
     )
     write("/etc/sudoers.d/10-wheel", configs.SUDOERS_WHEEL, mode=0o440)
+    write("/etc/sudoers.d/10-hardening", configs.SUDOERS_HARDENING, mode=0o440)
     write("/etc/sudoers.d/20-umask", configs.SUDOERS_UMASK, mode=0o440)
 
     if not ui.DRY_RUN:
@@ -430,6 +434,7 @@ def create_user(username: str, user_password: str, root_password: str) -> None:
             text = sudoers.read_text(encoding="utf-8")
             if "@includedir /etc/sudoers.d" not in text:
                 ui.write_text(sudoers, "@includedir /etc/sudoers.d\n", append=True)
+    chroot(["visudo", "-c"])
     ui.ok(f"User {username} and root credentials configured")
 
 
@@ -469,8 +474,8 @@ def setup_snapper() -> None:
         ui.patch_file(cfg_file, patcher.patch_snapper_config)
 
     chroot(["chmod", "0750", "/.snapshots", "/home/.snapshots"])
-    chroot(["chown", "root:wheel", "/.snapshots", "/home/.snapshots"])
-    ui.ok("snapper configs patched (root & home, wheel access enabled)")
+    chroot(["chown", "root:root", "/.snapshots", "/home/.snapshots"])
+    ui.ok("snapper configs patched (root & home, root-only snapshot traversal)")
 
 
 def enable_services(hw: hardware.HardwareProfile | None = None) -> None:
@@ -503,9 +508,6 @@ def inject_system_configs(
     for src_rel, dst_abs, mode in configs.SYSTEM_STATIC_FILES:
         write(dst_abs, configs.load_file(src_rel), mode=mode)
 
-    if "intel" in profile.gpus and profile.intel_drm_driver == "i915" and not profile.is_vm:
-        src_rel, dst_abs, mode = configs.MODPROBE_I915
-        write(dst_abs, configs.load_file(src_rel), mode=mode)
     if profile.has_rtw88_wifi:
         src_rel, dst_abs, mode = configs.MODPROBE_RTW88
         write(dst_abs, configs.load_file(src_rel), mode=mode)
@@ -547,6 +549,10 @@ def inject_system_configs(
         patcher.patch_pam_system_auth,
     )
 
+    # Strip excess btop CAP_DAC_READ_SEARCH & unused SUID bits retroactively for initial install
+    chroot(["setcap", "-r", "/usr/bin/btop"], check=False)
+    chroot(["chmod", "ug-s", "/usr/bin/ksu", "/usr/bin/mount.cifs"], check=False)
+
     ui.ok("System drop-ins, nftables, and line-patched configs applied")
 
 
@@ -555,7 +561,7 @@ def setup_bootloader(
     hw: hardware.HardwareProfile | None = None,
 ) -> None:
     profile = hw or hardware.detect()
-    ui.info("Configuring systemd-boot + UKI (mkinitcpio drop-in: systemd + sd-encrypt + sd-archrelius)")
+    ui.info("Configuring systemd-boot + UKI (mkinitcpio drop-in: systemd + sd-encrypt + sd-luks-askpw)")
     # Drop-in override matched to detected GPU KMS modules
     write(
         configs.MKINITCPIO_DROPIN_DST,
@@ -603,7 +609,7 @@ def setup_bootloader(
         default_if_missing=configs.LOADER_CONF,
     )
 
-    ui.info("Compiling hardened ARCHRELIUS TUI LUKS password agent")
+    ui.info("Compiling hardened LUKS TUI password agent")
     ui.mkdir(target_path("/usr/local/lib/systemd"))
     chroot(configs.ASKPW_CC_ARGS)
     chroot(["strip", "--strip-unneeded", configs.ASKPW_BIN_DST])
@@ -737,14 +743,17 @@ def verify(username: str) -> None:
         target_path("/etc/udev/rules.d/50-usb-hid-nosuspend.rules"): "USB HID nosuspend udev rule",
         target_path("/etc/nftables.conf"): "nftables configuration",
         target_path("/etc/sysctl.d/99-knsfd.conf"): "sysctl hardening config",
+        target_path("/etc/sudoers.d/10-hardening"): "sudoers PTY & timeout hardening",
         target_path("/etc/sudoers.d/20-umask"): "sudoers 0022 umask override",
+        target_path("/etc/polkit-1/rules.d/10-wheel-auth.rules"): "polkit wheel auth policy",
+        target_path("/etc/pacman.d/hooks/99-security-strip-caps-suid.hook"): "pacman cap/SUID strip hook",
         target_path("/etc/audit/rules.d/30-archset.rules"): "auditd security ruleset",
         target_path("/etc/security/limits.d/10-coredump.conf"): "PAM limits core dump disable",
         target_path("/etc/modprobe.d/blacklist-unused.conf"): "unused protocol & FireWire blacklist",
-        target_path("/etc/archrelius.conf"): "archrelius TUI customization config",
-        target_path("/etc/initcpio/install/sd-archrelius"): "sd-archrelius mkinitcpio TUI hook",
-        target_path(configs.ASKPW_SRC_DST): "archrelius-askpw C source",
-        target_path(configs.ASKPW_BIN_DST): "archrelius-askpw compiled binary",
+        target_path("/etc/luks-askpw.conf"): "luks-askpw TUI customization config",
+        target_path("/etc/initcpio/install/sd-luks-askpw"): "sd-luks-askpw mkinitcpio TUI hook",
+        target_path(configs.ASKPW_SRC_DST): "luks-askpw C source",
+        target_path(configs.ASKPW_BIN_DST): "luks-askpw compiled binary",
         target_path(
             "/etc/systemd/system/wpa_supplicant.service.d/10-hardening.conf"
         ): "wpa_supplicant systemd sandbox drop-in",
@@ -758,6 +767,7 @@ def verify(username: str) -> None:
         f"{home}/.local/share/cargo/config.toml": "cargo mold config",
         f"{home}/.config/git/config": "XDG git configuration",
         f"{home}/.config/kitty/kitty.conf": "kitty configuration",
+        f"{home}/.config/npm/npmrc": "npm ignore-scripts security config",
         f"{home}/.config/kdeglobals": "KDE globals & theme",
         f"{home}/.local/share/color-schemes/BreezeDarkMod.colors": "BreezeDarkMod color scheme",
         f"{home}/.config/starship.toml": "starship configuration",

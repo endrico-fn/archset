@@ -13,6 +13,9 @@ export ZDOTDIR="$XDG_CONFIG_HOME/zsh"
 # ---------- Toolchain & Aplikasi (XDG) ----------
 export CARGO_HOME="$XDG_DATA_HOME/cargo"
 export RUSTUP_HOME="$XDG_DATA_HOME/rustup"
+export SCCACHE_DIR="$XDG_CACHE_HOME/sccache"
+export SCCACHE_CACHE_SIZE="4G"
+export SCCACHE_CACHE_ZSTD_LEVEL="1"
 export GOPATH="$XDG_DATA_HOME/go"
 export GOMODCACHE="$XDG_CACHE_HOME/go/mod"
 export GOTOOLCHAIN="local"
@@ -34,13 +37,14 @@ export BAT_THEME='ansi'
 export LESS='-R'
 
 # ---------- PATH ----------
+# System paths first to prevent user-space PATH hijacking of sudo/pkexec/pacman/ssh
 typeset -U path PATH
 path=(
+  $path
+  "$HOME/.local/bin"
   "$CARGO_HOME/bin"
   "$GOPATH/bin"
   "$PNPM_HOME/bin"
-  "$HOME/.local/bin"
   "$XDG_DATA_HOME/fnm/aliases/default/bin"
-  $path
 )
 export PATH

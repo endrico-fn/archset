@@ -312,6 +312,12 @@ def run_standalone(
 
     ui.info(f"Installing {len(selected)} additional package(s)")
     ui.run(["pacman", "-S", "--needed", "--noconfirm", *selected])
+    if "flatpak" in selected:
+        ui.info("Applying Wayland-first Flatpak sandbox default (--nosocket=x11 --socket=fallback-x11)")
+        ui.run(
+            ["flatpak", "override", "--system", "--nosocket=x11", "--socket=fallback-x11"],
+            check=False,
+        )
     ui.ok("Additional applications installed")
     export_live_log(log_path, target_user)
     return 0

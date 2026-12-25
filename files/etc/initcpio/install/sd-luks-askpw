@@ -1,0 +1,36 @@
+#!/bin/bash
+
+build() {
+    if [[ ! -x /usr/local/lib/systemd/luks-askpw ]]; then
+        warning "luks-askpw binary missing; keeping stock systemd-tty-ask-password-agent"
+        return 0
+    fi
+
+    add_binary /usr/local/lib/systemd/luks-askpw
+
+    if [[ -f /etc/luks-askpw.conf && ! -L /etc/luks-askpw.conf ]]; then
+        add_file /etc/luks-askpw.conf
+    fi
+
+    printf '%s\n' \
+        '[Service]' \
+        'ExecStart=' \
+        'ExecStart=/usr/local/lib/systemd/luks-askpw --watch --console' \
+        'LimitCORE=0' \
+        'IPAddressDeny=any' \
+        'RestrictAddressFamilies=AF_UNIX' \
+        'MemoryDenyWriteExecute=yes' \
+        'LockPersonality=yes' \
+        'RestrictRealtime=yes' \
+        | add_systemd_drop_in systemd-ask-password-console.service 10-luks-askpw
+}
+
+help() {
+    cat <<HELPEOF
+This hook installs the hardened, customizable LUKS TUI password agent
+(/etc/luks-askpw.conf) for sd-encrypt inside the initramfs, with automatic
+fallback to systemd-tty-ask-password-agent.
+HELPEOF
+}
+
+# vim: set ft=sh ts=4 sw=4 et:

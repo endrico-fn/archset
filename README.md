@@ -14,7 +14,7 @@ Opinionated, hardened Arch Linux installer written in Python (stdlib only), stri
 | Mirrors | HTTPS **Singapore & Indonesia** via `reflector` (with official CDN fallback) |
 | Partitions | Adaptive ESP (`2 GiB` on >= 64 GiB disks, `1 GiB` on smaller disks; `/boot`, `fmask=0177,dmask=0077,nodev,nosuid,noexec`) + LUKS2 (`argon2id`, passphrase-only) |
 | Filesystem | Btrfs: `@`, `@home`, `@log`, `@pkg`, `@snapshots`, `@home_snapshots`, `@swap` (`zstd:3`, wheel-accessible Snapper) |
-| Boot & UKI | `systemd-boot` (`editor no`, `systemd-boot-update.service`) + UKI via `/etc/mkinitcpio.conf.d/10-archset.conf` (`systemd` + `sd-encrypt` + `sd-archrelius` `#64beaf` Quantum animated `ARCHRELIUS` TUI customizable via `/etc/archrelius.conf` with `--preview` mode & `password_feedback`) + `/etc/cmdline.d/` (`10-root`, `20-security`, `30-boot-ui`) |
+| Boot & UKI | `systemd-boot` (`editor no`, `systemd-boot-update.service`) + UKI via `/etc/mkinitcpio.conf.d/10-archset.conf` (`systemd` + `sd-encrypt` + `sd-luks-askpw` minimalist quote-header LUKS TUI customizable via `/etc/luks-askpw.conf` with `--preview` mode & `password_feedback`) + `/etc/cmdline.d/` (`10-root`, `20-security`, `30-boot-ui`) |
 | Swap | `zram` (`min(ram, 8192)`, `zstd`, `pri=100`, `swappiness=80`) + 4 GiB Btrfs fallback swapfile (`pri=-2`) |
 | Network & DNS | IPv6 permanently disabled (`sysctl` + `nftables` + `nm.conf` + NM dispatcher), `dnscrypt-proxy` (`quad9-doh-ip4-port443-filter-pri` + `cloudflare-security`) + `systemd-resolved`, `wireguard-tools` + `importwgp` |
 | Desktop | KDE Plasma (Wayland, `BreezeDarkMod`, accent `#64beaf`, `xdg-desktop-portal-kde`/`gtk`), GTK3/4 dark, `fontconfig`, `kitty`, `zsh` + `starship` + `fzf-tab` |
@@ -48,9 +48,9 @@ sudo python3 archset.py --export-backup
 python3 archset.py --uninstall
 ```
 
-### Preview ARCHRELIUS LUKS TUI Live on Installed System
+### Preview LUKS TUI Live on Installed System
 ```bash
-/usr/local/lib/systemd/archrelius-askpw --preview
+/usr/local/lib/systemd/luks-askpw --preview
 ```
 
 ### Run Automated Tests (stdlib `unittest`)
@@ -69,7 +69,7 @@ python3 -m unittest discover -s tests -v
 - `src/patcher.py` – targeted, idempotent line-patching helpers (preserves upstream defaults/comments)
 - `src/configs.py` – static file registry (`files/`) and dynamic config generators
 - `src/ui.py` – `[ N ]` bracket menus, streaming subprocess runner with live timer & retries, `InstanceLock`, secret-redacting logger
-- `files/` – clean mirror of `/etc` drop-ins, `archrelius-askpw.c`, `sd-archrelius`, `nftables.conf`, `importwgp`, and user dotfiles
+- `files/` – clean mirror of `/etc` drop-ins, `luks-askpw.c`, `sd-luks-askpw`, `nftables.conf`, `importwgp`, and user dotfiles
 - `tests/` – automated stdlib `unittest` suite (`test_archset.py`, `test_patcher.py`, `test_importwgp.py`)
 
 ## License

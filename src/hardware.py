@@ -24,7 +24,7 @@ VM_KEYWORDS = (
 
 MKINITCPIO_HOOKS = (
     "base systemd autodetect microcode modconf kms keyboard "
-    "sd-vconsole block sd-encrypt sd-archrelius filesystems"
+    "sd-vconsole block sd-encrypt sd-luks-askpw filesystems"
 )
 
 
@@ -91,7 +91,7 @@ class HardwareProfile:
         mods = " ".join(self.initramfs_modules())
         return (
             "# Managed by archset — overrides /etc/mkinitcpio.conf without touching upstream defaults.\n"
-            "# Modern systemd-based initramfs with sd-encrypt + sd-archrelius (LUKS2 passphrase-only).\n"
+            "# Modern systemd-based initramfs with sd-encrypt + sd-luks-askpw (LUKS2 passphrase-only).\n"
             "# Keep 'base' before 'systemd' so an emergency rescue shell remains available.\n"
             f"MODULES=({mods})\n"
             f"HOOKS=({MKINITCPIO_HOOKS})\n"

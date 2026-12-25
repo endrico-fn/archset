@@ -49,19 +49,28 @@ SYSTEM_STATIC_FILES: list[tuple[str, str, int]] = [
     ("etc/security/limits.d/10-coredump.conf", "/etc/security/limits.d/10-coredump.conf", 0o644),
     ("etc/audit/rules.d/30-archset.rules", "/etc/audit/rules.d/30-archset.rules", 0o640),
     (
+        "etc/polkit-1/rules.d/10-wheel-auth.rules",
+        "/etc/polkit-1/rules.d/10-wheel-auth.rules",
+        0o644,
+    ),
+    (
+        "etc/pacman.d/hooks/99-security-strip-caps-suid.hook",
+        "/etc/pacman.d/hooks/99-security-strip-caps-suid.hook",
+        0o644,
+    ),
+    (
         "etc/udev/rules.d/50-usb-hid-nosuspend.rules",
         "/etc/udev/rules.d/50-usb-hid-nosuspend.rules",
         0o644,
     ),
     ("etc/modprobe.d/blacklist-unused.conf", "/etc/modprobe.d/blacklist-unused.conf", 0o644),
-    ("etc/archrelius.conf", "/etc/archrelius.conf", 0o644),
-    ("etc/initcpio/install/sd-archrelius", "/etc/initcpio/install/sd-archrelius", 0o644),
-    ("usr/local/src/archrelius-askpw.c", "/usr/local/src/archrelius-askpw.c", 0o644),
+    ("etc/luks-askpw.conf", "/etc/luks-askpw.conf", 0o644),
+    ("etc/initcpio/install/sd-luks-askpw", "/etc/initcpio/install/sd-luks-askpw", 0o644),
+    ("usr/local/src/luks-askpw.c", "/usr/local/src/luks-askpw.c", 0o644),
     ("usr/local/bin/importwgp", "/usr/local/bin/importwgp", 0o755),
 ]
 
 # Hardware-specific modprobe configs injected conditionally via hardware.HardwareProfile
-MODPROBE_I915 = ("etc/modprobe.d/i915.conf", "/etc/modprobe.d/i915.conf", 0o644)
 MODPROBE_RTW88 = (
     "etc/modprobe.d/rtw88_powersave.conf",
     "/etc/modprobe.d/rtw88_powersave.conf",
@@ -78,8 +87,8 @@ MODPROBE_NVIDIA_BLACKLIST = (
     0o644,
 )
 
-ASKPW_SRC_DST = "/usr/local/src/archrelius-askpw.c"
-ASKPW_BIN_DST = "/usr/local/lib/systemd/archrelius-askpw"
+ASKPW_SRC_DST = "/usr/local/src/luks-askpw.c"
+ASKPW_BIN_DST = "/usr/local/lib/systemd/luks-askpw"
 ASKPW_CC_ARGS: list[str] = [
     "gcc",
     "-std=c11",
@@ -128,6 +137,7 @@ USER_STATIC_FILES: list[tuple[str, str, int]] = [
     ("home/.config/baloofilerc", ".config/baloofilerc", 0o644),
     ("home/.config/klipperrc", ".config/klipperrc", 0o644),
     ("home/.config/dolphinrc", ".config/dolphinrc", 0o644),
+    ("home/.config/npm/npmrc", ".config/npm/npmrc", 0o644),
     (
         "home/.local/share/color-schemes/BreezeDarkMod.colors",
         ".local/share/color-schemes/BreezeDarkMod.colors",
@@ -146,6 +156,12 @@ LOCALE_GEN = "en_US.UTF-8 UTF-8\n"
 LOCALE_CONF = "LANG=en_US.UTF-8\n"
 VCONSOLE_CONF = "KEYMAP=us\nFONT=default8x16\n"
 SUDOERS_WHEEL = "%wheel ALL=(ALL:ALL) ALL\n"
+SUDOERS_HARDENING = (
+    "Defaults use_pty\n"
+    "Defaults passwd_timeout=1\n"
+    "Defaults timestamp_type=tty\n"
+    "Defaults timestamp_timeout=5\n"
+)
 SUDOERS_UMASK = "Defaults umask = 0022\nDefaults umask_override\n"
 
 LOADER_CONF = """\

@@ -127,7 +127,7 @@ fallback_options="-S autodetect"
         self.assertIn(
             'fallback_uki="/boot/EFI/Linux/arch-linux-fallback.efi"', patched
         )
-        self.assertIn('fallback_options="-S autodetect,sd-archrelius"', patched)
+        self.assertIn('fallback_options="-S autodetect,sd-luks-askpw"', patched)
         # Idempotent
         self.assertEqual(patched, patcher.patch_linux_preset(patched, fallback=True))
 

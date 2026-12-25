@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/bin/btop
+Target = usr/bin/ksu
+Target = usr/bin/mount.cifs
+
+[Action]
+Description = Stripping excess btop CAP_DAC_READ_SEARCH and unused SUID bits (ksu, mount.cifs)...
+When = PostTransaction
+Exec = /usr/bin/sh -c '/usr/bin/setcap -r /usr/bin/btop 2>/dev/null || true; /usr/bin/chmod ug-s /usr/bin/ksu /usr/bin/mount.cifs 2>/dev/null || true'

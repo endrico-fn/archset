@@ -111,7 +111,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         const="",
         default=None,
         metavar="DIR",
-        help="non-destructive: export WireGuard profiles, archrelius.conf, and package list into a 0600 tar.gz bundle",
+        help="non-destructive: export WireGuard profiles, luks-askpw.conf, and package list into a 0600 tar.gz bundle",
+    )
+    parser.add_argument(
+        "--secure-boot",
+        action="store_true",
+        help="non-destructive: enroll custom sbctl keys (-m -f) and sign UKIs + fwupd EFI capsule",
     )
     parser.add_argument(
         "--yes",
@@ -463,7 +468,7 @@ def confirm_destruction(info: disk.DiskInfo, inputs: Inputs) -> None:
     print(f"  Hostname   : {inputs.hostname}")
     print(f"  Username   : {inputs.username}")
     print(f"  Region     : {inputs.timezone} (Wi-Fi regdom: {inputs.regdom})")
-    print("  Boot Stack : UEFI + systemd-boot + UKI (sd-encrypt + ARCHRELIUS TUI, Intel-only)")
+    print("  Boot Stack : UEFI + systemd-boot + UKI (sd-encrypt + LUKS TUI, Intel-only)")
     print("  Mirrors    : HTTPS Singapore & Indonesia (reflector)")
     print("  Network    : IPv6 disabled + dnscrypt-proxy + nftables")
     print(f"  Additional : {len(inputs.additional_packages)} optional package(s)")
@@ -616,6 +621,11 @@ def install(
             "Tip: install additional apps anytime after boot with: "
             "sudo python3 archset.py --additional"
         )
+    if not profile.is_vm:
+        ui.info(
+            "Tip: enable UEFI Secure Boot (with BIOS in Setup Mode) after first boot: "
+            "sudo python3 archset.py --secure-boot"
+        )
 
     action = post_install_action(info, inputs)
     if action == "stay":
@@ -694,12 +704,13 @@ def main(argv: list[str] | None = None) -> int:
                 [
                     bool(args.additional),
                     bool(args.uninstall),
+                    bool(args.secure_boot),
                     args.export_backup is not None,
                 ]
             )
             if active_modes > 1:
                 raise ui.ArchsetError(
-                    "--additional, --uninstall, and --export-backup cannot be combined."
+                    "--additional, --uninstall, --secure-boot, and --export-backup cannot be combined."
                 )
 
             # Strict non-destructive branches: never touch disk.py
@@ -709,6 +720,9 @@ def main(argv: list[str] | None = None) -> int:
                     log_path=ui.log.path,
                     assume_yes=args.yes,
                 )
+
+            if args.secure_boot:
+                return maintenance.run_secure_boot()
 
             if args.export_backup is not None:
                 dest = args.export_backup if args.export_backup else None

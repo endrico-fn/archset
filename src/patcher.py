@@ -196,7 +196,7 @@ def patch_linux_preset(text: str, *, fallback: bool = True) -> str:
         text = patch_line(
             text,
             r"^#?[ \t]*fallback_options=.*$",
-            'fallback_options="-S autodetect,sd-archrelius"',
+            'fallback_options="-S autodetect,sd-luks-askpw"',
             anchor=r"^fallback_uki=.*$",
         )
 

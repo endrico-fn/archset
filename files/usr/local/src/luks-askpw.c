@@ -30,30 +30,18 @@
 
 #define DEFAULT_ASK_DIR      "/run/systemd/ask-password"
 #define DEFAULT_MAPPER_DIR   "/dev/mapper"
-#define DEFAULT_CONF_PATH    "/etc/archrelius.conf"
+#define DEFAULT_CONF_PATH    "/etc/luks-askpw.conf"
 #define FALLBACK_AGENT       "/usr/bin/systemd-tty-ask-password-agent"
 
 #define MAX_PASS_LEN         511
 #define MAX_ROWS             160
 #define MAX_COLS             512
-#define BANNER_LINES         9
-#define BANNER_WIDTH         116
+#define MAX_QUOTE_LEN        160
+#define DEFAULT_QUOTE        "The quieter you become, the more you are able to hear."
 #define ACTIVE_FRAME_MS      33
 #define IDLE_FRAME_MS        500
 #define DEFAULT_IDLE_SEC     15U
 #define MAX_UNLOCK_WAIT_MS   60000ULL
-
-static const char *const BANNER_RAW[BANNER_LINES] = {
-    "  ▄████████    ▄████████  ▄████████    ▄█    █▄       ▄████████    ▄████████  ▄█        ▄█  ███    █▄     ▄████████",
-    "  ███    ███   ███    ███ ███    ███   ███    ███     ███    ███   ███    ███ ███       ███  ███    ███   ███    ███",
-    "  ███    ███   ███    ███ ███    █▀    ███    ███     ███    ███   ███    █▀  ███       ███▌ ███    ███   ███    █▀",
-    "  ███    ███  ▄███▄▄▄▄██▀ ███         ▄███▄▄▄▄███▄▄  ▄███▄▄▄▄██▀  ▄███▄▄▄     ███       ███▌ ███    ███   ███",
-    "▀███████████ ▀▀███▀▀▀▀▀   ███        ▀▀███▀▀▀▀███▀  ▀▀███▀▀▀▀▀   ▀▀███▀▀▀     ███       ███▌ ███    ███ ▀███████████",
-    "  ███    ███ ▀███████████ ███    █▄    ███    ███   ▀███████████   ███    █▄  ███       ███  ███    ███          ███",
-    "  ███    ███   ███    ███ ███    ███   ███    ███     ███    ███   ███    ███ ███▌    ▄ ███  ███    ███    ▄█    ███",
-    "  ███    █▀    ███    ███ ████████▀    ███    █▀      ███    ███   ██████████ █████▄▄██ █▀   ████████▀   ▄████████▀",
-    "               ███    ███                             ███    ███              ▀",
-};
 
 static const int16_t SIN64[64] = {
        0,   25,   50,   74,   98,  121,  142,  162,
@@ -106,6 +94,7 @@ struct ui_config {
     enum pw_feedback pw_mode;
     uint64_t idle_after_ms;
     char compact_title[33];
+    char quote[MAX_QUOTE_LEN + 1];
     struct rgb pal[COL_COUNT];
     char sgr_pty[COL_COUNT][28];
 };
@@ -113,11 +102,6 @@ struct ui_config {
 struct cell {
     char utf8[5];
     uint8_t color;
-};
-
-struct banner_glyph {
-    char utf8[5];
-    bool is_edge;
 };
 
 struct anim_ctx {
@@ -157,7 +141,6 @@ struct secret_page {
 } __attribute__((aligned(4096)));
 
 static struct secret_page g_secret;
-static struct banner_glyph g_banner[BANNER_LINES][BANNER_WIDTH];
 static struct cell g_canvas[MAX_ROWS][MAX_COLS];
 static struct cell g_prev_canvas[MAX_ROWS][MAX_COLS];
 static char g_outbuf[524288];
@@ -257,7 +240,8 @@ static void init_default_config(struct ui_config *cfg) {
     cfg->show_banner = true;
     cfg->pw_mode = PW_MASKED;
     cfg->idle_after_ms = (uint64_t)DEFAULT_IDLE_SEC * 1000ULL;
-    copy_str(cfg->compact_title, sizeof(cfg->compact_title), "ARCHRELIUS");
+    copy_str(cfg->compact_title, sizeof(cfg->compact_title), "LUKS UNLOCK");
+    copy_str(cfg->quote, sizeof(cfg->quote), DEFAULT_QUOTE);
 
     cfg->pal[COL_DIM_GRAY]    = (struct rgb){0x46, 0x59, 0x56};
     cfg->pal[COL_DEEP_TEAL]   = (struct rgb){0x23, 0x59, 0x52};
@@ -410,6 +394,8 @@ static void load_ui_config(struct ui_config *cfg, const char *conf_path, bool cu
                 cfg->show_banner = b;
         } else if (strcmp(key, "compact_title") == 0) {
             (void)parse_safe_ascii_title(val, cfg->compact_title, sizeof(cfg->compact_title));
+        } else if (strcmp(key, "quote") == 0) {
+            (void)parse_safe_ascii_title(val, cfg->quote, sizeof(cfg->quote));
         } else if (strcmp(key, "password_feedback") == 0) {
             if (strcasecmp(val, "masked") == 0 || strcasecmp(val, "dots") == 0)
                 cfg->pw_mode = PW_MASKED;
@@ -562,29 +548,6 @@ static int decode_utf8_cells(const char *s, char out[][5], int max_cells) {
         count++;
     }
     return count;
-}
-
-static void decode_banner_once(void) {
-    for (int r = 0; r < BANNER_LINES; r++) {
-        for (int c = 0; c < BANNER_WIDTH; c++) {
-            copy_str(g_banner[r][c].utf8, sizeof(g_banner[r][c].utf8), " ");
-            g_banner[r][c].is_edge = false;
-        }
-        const unsigned char *p = (const unsigned char *)BANNER_RAW[r];
-        int col = 0;
-        while (*p && col < BANNER_WIDTH) {
-            size_t clen = utf8_seq_len(*p);
-            memcpy(g_banner[r][col].utf8, p, clen);
-            g_banner[r][col].utf8[clen] = '\0';
-            if (strcmp(g_banner[r][col].utf8, "▄") == 0 ||
-                strcmp(g_banner[r][col].utf8, "▀") == 0 ||
-                strcmp(g_banner[r][col].utf8, "▌") == 0) {
-                g_banner[r][col].is_edge = true;
-            }
-            p += clen;
-            col++;
-        }
-    }
 }
 
 static void init_anim_ctx(struct anim_ctx *ctx, int tty_fd, const struct ui_config *cfg) {
@@ -1053,10 +1016,6 @@ static void render_frame(
     int *out_rows,
     int *out_cols
 ) {
-    static const char *const CIPHER_GLYPHS[] = {
-        "0", "1", "A", "C", "E", "F", "7", "9", "░", "▒", "▓", "≡", "≈"
-    };
-
     int rows = 48, cols = 170;
     get_term_size(tty_fd, &rows, &cols);
     if (out_rows)
@@ -1089,15 +1048,13 @@ static void render_frame(
     char title_cells[192][5];
     int title_len = decode_utf8_cells(prompt_title, title_cells, max_title);
 
-    bool full_banner = cfg->show_banner && (cols >= BANNER_WIDTH + 4 && rows >= BANNER_LINES + 9);
-    int total_h = full_banner ? (BANNER_LINES + 3 + 3 + 2) : 7;
-    int start_row = (rows - total_h) * 42 / 100;
+    int total_h = cfg->show_banner ? 7 : 5;
+    int start_row = cfg->show_banner
+                        ? ((rows - total_h) * 44 / 100)
+                        : ((rows - total_h) * 45 / 100);
     if (start_row < 1)
         start_row = 1;
-    int banner_col = (cols - BANNER_WIDTH) / 2;
-    if (banner_col < 0)
-        banner_col = 0;
-    int box_row = full_banner ? (start_row + BANNER_LINES + 3) : (start_row + 3);
+    int box_row = cfg->show_banner ? (start_row + 2) : start_row;
 
     int shake_dx = 0;
     if (phase == UI_PROMPT && ctx->error_start_ms > 0 && t_now >= ctx->error_start_ms) {
@@ -1111,81 +1068,24 @@ static void render_frame(
     uint64_t dt_intro = ctx->skip_intro
                             ? 99999ULL
                             : (t_now >= ctx->intro_start_ms ? t_now - ctx->intro_start_ms : 0);
-    int reveal_col = (dt_intro < 720)
-                         ? (int)((dt_intro * (BANNER_WIDTH + 18)) / 720) - 8
-                         : BANNER_WIDTH + 20;
 
-    if (full_banner) {
-        int grant_front = (phase == UI_GRANTED)
-                              ? (int)((phase_elapsed_ms * (uint64_t)(BANNER_WIDTH + 32)) / 520ULL) - 12
-                              : -999;
-
-        for (int r = 0; r < BANNER_LINES; r++) {
-            for (int c = 0; c < BANNER_WIDTH; c++) {
-                const struct banner_glyph *bg = &g_banner[r][c];
-                if (bg->utf8[0] == ' ')
-                    continue;
-
-                int slant_c = c + r * 2;
-                if (slant_c > reveal_col + 9)
-                    continue;
-                if (slant_c > reveal_col) {
-                    uint32_t h = (uint32_t)(r * 131 + c * 17 + tick * 7);
-                    enum color_id wc = (slant_c - reveal_col <= 2)
-                                           ? COL_WHITE
-                                           : (slant_c - reveal_col <= 5 ? COL_BRIGHT_MINT : COL_CYAN_GREEN);
-                    put_cell(start_row + r, banner_col + c, rows, cols, CIPHER_GLYPHS[h % 13], wc);
-                    continue;
-                }
-
-                enum color_id pcol = COL_ACCENT_TEAL;
-                if (phase == UI_GRANTED) {
-                    int gd = slant_c - grant_front;
-                    if (gd < 0)
-                        gd = -gd;
-                    if (gd <= 2)
-                        pcol = COL_WHITE;
-                    else if (gd <= 9)
-                        pcol = COL_BRIGHT_MINT;
-                    else
-                        pcol = (r == 0 && bg->is_edge) ? COL_BRIGHT_MINT : COL_EMERALD;
-                } else {
-                    int w = (c * 3 - r * 7 - tick * 4) % 360;
-                    if (w < 0)
-                        w += 360;
-                    if (w < 6)
-                        pcol = COL_WHITE;
-                    else if (w < 22)
-                        pcol = COL_BRIGHT_MINT;
-                    else if (w < 36)
-                        pcol = bg->is_edge ? COL_BRIGHT_MINT : COL_ACCENT_TEAL;
-                    else if (w >= 168 && w < 188)
-                        pcol = COL_CYAN_GREEN;
-                    else if (w >= 188 && w < 210)
-                        pcol = COL_MID_TEAL;
-                    else if (w >= 210 && w < 228)
-                        pcol = COL_CYAN_GREEN;
-                    else if (r == 0 && bg->is_edge)
-                        pcol = COL_BRIGHT_MINT;
-                    else if (r >= 7 && !bg->is_edge)
-                        pcol = COL_CYAN_GREEN;
-                    else
-                        pcol = COL_ACCENT_TEAL;
-                }
-
-                put_cell(start_row + r, banner_col + c, rows, cols, bg->utf8, pcol);
-            }
-        }
-    } else {
+    if (cfg->show_banner) {
+        int qlen = utf8_display_cols(cfg->quote);
         int tlen = utf8_display_cols(cfg->compact_title);
-        enum color_id hcol = (phase == UI_GRANTED) ? COL_EMERALD : COL_BRIGHT_MINT;
-        put_utf8_str(start_row, (cols - tlen) / 2, rows, cols, cfg->compact_title, hcol);
-        if (start_row + 1 < box_row) {
-            int rule_w = (tlen + 6 < cols - 4) ? (tlen + 6) : tlen;
-            int r0 = (cols - rule_w) / 2;
-            enum color_id rcol = (phase == UI_GRANTED) ? COL_EMERALD : COL_ACCENT_TEAL;
-            for (int i = 0; i < rule_w; i++)
-                put_cell(start_row + 1, r0 + i, rows, cols, "─", rcol);
+        const char *header = NULL;
+        int hlen = 0;
+        if (qlen > 0 && cols >= qlen + 4 && rows >= 10) {
+            header = cfg->quote;
+            hlen = qlen;
+        } else if (tlen > 0 && cols >= tlen + 4) {
+            header = cfg->compact_title;
+            hlen = tlen;
+        }
+        if (header) {
+            int hcol = (cols - hlen) / 2;
+            if (hcol < 0)
+                hcol = 0;
+            put_utf8_str(start_row, hcol, rows, cols, header, COL_WHITE);
         }
     }
 
@@ -1932,7 +1832,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (preview_mode && watch_mode) {
-        fprintf(stderr, "archrelius-askpw: --preview cannot be combined with --watch\n");
+        fprintf(stderr, "luks-askpw: --preview cannot be combined with --watch\n");
         return 2;
     }
 
@@ -1945,8 +1845,6 @@ int main(int argc, char *argv[]) {
         cfg.pal[COL_ACCENT_TEAL] = cli_accent;
         rebuild_pty_sgr(&cfg);
     }
-
-    decode_banner_once();
 
     struct sigaction sa_stop, sa_winch, sa_ign;
     memset(&sa_stop, 0, sizeof(sa_stop));
@@ -1981,7 +1879,7 @@ int main(int argc, char *argv[]) {
                 p_fd = STDIN_FILENO;
         }
         if (p_fd < 0) {
-            fprintf(stderr, "archrelius-askpw: --preview requires an interactive TTY\n");
+            fprintf(stderr, "luks-askpw: --preview requires an interactive TTY\n");
             return 1;
         }
         struct anim_ctx p_ctx;
