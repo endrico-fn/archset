@@ -130,7 +130,7 @@ INSTALL_PHASES: dict[str, list[str]] = {
         "tree",
         "jq",
         "lsof",
-        "nano",
+        "usbutils",
         "vim",
         "wget",
         "man-db",
@@ -203,7 +203,6 @@ REQUIRED_SERVICES = [
     "auditd.service",
     "audit-rules.service",
     "nftables.service",
-    "systemd-resolved.service",
     "dnscrypt-proxy.service",
 ]
 
@@ -224,6 +223,9 @@ OPTIONAL_SERVICES = [
 MASKED_SERVICES = [
     "systemd-tpm2-setup.service",
     "systemd-tpm2-setup-early.service",
+    "systemd-resolved.service",
+    "systemd-resolved-varlink.socket",
+    "systemd-resolved-monitor.socket",
 ]
 
 
@@ -491,8 +493,9 @@ def enable_services(hw: hardware.HardwareProfile | None = None) -> None:
         except ui.CommandError as exc:
             ui.warn(f"Could not enable {service}: {exc}")
     for service in MASKED_SERVICES:
+        chroot(["systemctl", "disable", service], check=False)
         chroot(["systemctl", "mask", service], check=False)
-    ui.ok("Services enabled and TPM2 units masked")
+    ui.ok("Services enabled and masked")
 
 
 def inject_system_configs(
@@ -540,6 +543,16 @@ def inject_system_configs(
         target_path("/etc/apparmor/parser.conf"),
         patcher.patch_apparmor_parser_conf,
     )
+    if ui.DRY_RUN or Path(target_path("/etc/apparmor.d/wpa_supplicant")).exists():
+        ui.patch_file(
+            target_path("/etc/apparmor.d/wpa_supplicant"),
+            patcher.patch_apparmor_wpa_supplicant,
+        )
+    if ui.DRY_RUN or Path(target_path("/etc/bluetooth/main.conf")).exists():
+        ui.patch_file(
+            target_path("/etc/bluetooth/main.conf"),
+            patcher.patch_bluetooth_main_conf,
+        )
     ui.patch_file(
         target_path("/etc/login.defs"),
         patcher.patch_login_defs,
@@ -717,10 +730,13 @@ def inject_user_configs(username: str, hostname: str) -> None:
 
 
 def finalize_dns_symlink() -> None:
-    """Point /etc/resolv.conf to systemd-resolved stub AFTER all chroot network ops finish."""
-    ui.info("Finalizing /etc/resolv.conf symlink for systemd-resolved")
-    chroot(["ln", "-sf", "/run/systemd/resolve/stub-resolv.conf", "/etc/resolv.conf"])
-    ui.ok("/etc/resolv.conf symlinked to stub-resolv.conf")
+    """Write static /etc/resolv.conf for standalone dnscrypt-proxy AFTER chroot ops finish."""
+    ui.info("Finalizing static /etc/resolv.conf for standalone dnscrypt-proxy (127.0.0.1:53)")
+    resolv_path = Path(target_path("/etc/resolv.conf"))
+    if not ui.DRY_RUN and (resolv_path.is_symlink() or resolv_path.exists()):
+        resolv_path.unlink(missing_ok=True)
+    write("/etc/resolv.conf", configs.RESOLV_CONF, mode=0o644)
+    ui.ok("/etc/resolv.conf written for standalone dnscrypt-proxy")
 
 
 def verify(username: str) -> None:
@@ -757,7 +773,7 @@ def verify(username: str) -> None:
         target_path(
             "/etc/systemd/system/wpa_supplicant.service.d/10-hardening.conf"
         ): "wpa_supplicant systemd sandbox drop-in",
-        target_path("/etc/systemd/resolved.conf.d/10-dnscrypt.conf"): "resolved dnscrypt drop-in",
+        target_path("/etc/apparmor.d/local/wpa_supplicant"): "AppArmor wpa_supplicant local override",
         target_path("/etc/NetworkManager/dispatcher.d/10-enforce-no-ipv6.sh"): "NM IPv6 disable hook",
         f"{home}/.zshenv": "zsh .zshenv symlink",
         f"{home}/.config/zsh/.zshenv": "zsh XDG .zshenv",

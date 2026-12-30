@@ -108,7 +108,8 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
         self.assertIn("vm.swappiness                                                           = 80", sysctl_conf)
         self.assertIn("kernel.unprivileged_bpf_disabled                                        = 1", sysctl_conf)
         self.assertIn("kernel.yama.ptrace_scope                                                = 1", sysctl_conf)
-        self.assertIn("vm.mmap_rnd_bits                                                        = 28", sysctl_conf)
+        self.assertIn("vm.mmap_rnd_bits                                                        = 32", sysctl_conf)
+        self.assertIn("net.ipv6.conf.lo.disable_ipv6                                           = 0", sysctl_conf)
         self.assertIn("vm.mmap_rnd_compat_bits                                                 = 16", sysctl_conf)
         self.assertIn("net.ipv4.conf.all.log_martians                                          = 1", sysctl_conf)
         self.assertIn("net.ipv4.conf.all.secure_redirects                                      = 0", sysctl_conf)
@@ -129,8 +130,13 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
         self.assertIn("ReadWritePaths=-/proc/sys/net/ipv6/conf", wpa_sandbox)
         self.assertNotIn("PrivateDevices=true", wpa_sandbox)
 
-        resolved_dropin = configs.load_file("etc/systemd/resolved.conf.d/10-dnscrypt.conf")
-        self.assertIn("Cache=no", resolved_dropin)
+        wpa_aa_local = configs.load_file("etc/apparmor.d/local/wpa_supplicant")
+        self.assertIn("include <abstractions/ssl_certs>", wpa_aa_local)
+        self.assertIn("network packet raw,", wpa_aa_local)
+        self.assertIn("systemd-resolved.service", system.MASKED_SERVICES)
+        self.assertNotIn("systemd-resolved.service", system.REQUIRED_SERVICES)
+        self.assertIn("::1\t\tlocalhost", configs.hosts("testhost"))
+        self.assertIn("Timeout=3", configs.load_file("home/.config/kscreenlockerrc"))
 
         polkit_rule = configs.load_file("etc/polkit-1/rules.d/10-wheel-auth.rules")
         self.assertIn("AUTH_ADMIN_KEEP", polkit_rule)
@@ -158,6 +164,10 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
         self.assertIn("-w /etc/shadow -p wa -k identity", active_audit)
         self.assertIn("-w /etc/sudoers.d/ -p wa -k sudoers", active_audit)
         self.assertIn("-w /etc/nftables.conf -p wa -k firewall", active_audit)
+        self.assertIn("-w /etc/polkit-1/rules.d/ -p wa -k polkit", active_audit)
+        self.assertIn("-w /etc/apparmor.d/local/ -p wa -k apparmor", active_audit)
+        self.assertIn("-w /etc/cron.hourly/ -p wa -k cron", active_audit)
+        self.assertNotIn("-w /etc/cron.d/ -p wa -k cron", active_audit)
         self.assertNotIn("-e 2", active_audit)
         self.assertEqual(static_map["/etc/audit/rules.d/30-archset.rules"], 0o640)
 
@@ -214,7 +224,7 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
                 "usr/local/src/luks-askpw.c",
                 "usr/local/lib/systemd/luks-askpw",
                 "etc/systemd/system/wpa_supplicant.service.d/10-hardening.conf",
-                "etc/systemd/resolved.conf.d/10-dnscrypt.conf",
+                "etc/apparmor.d/local/wpa_supplicant",
                 "etc/NetworkManager/dispatcher.d/10-enforce-no-ipv6.sh",
                 "home/alice/.zshenv",
                 "home/alice/.config/zsh/.zshenv",

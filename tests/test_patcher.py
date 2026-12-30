@@ -82,7 +82,7 @@ cache_min_ttl = 2400
             patched,
         )
         self.assertNotIn("mullvad-doh", patched)
-        self.assertIn("listen_addresses = ['127.0.0.1:5300']", patched)
+        self.assertIn("listen_addresses = ['127.0.0.1:53']", patched)
         self.assertIn("ipv6_servers = false", patched)
         self.assertIn("require_nofilter = false", patched)
         self.assertIn(
@@ -192,6 +192,18 @@ timeout 5
         self.assertIn("#Optimize=compress-small", patched)
         self.assertIn("\nOptimize=compress-fast\n", patched)
         self.assertEqual(patched, patcher.patch_apparmor_parser_conf(patched))
+
+    def test_patch_apparmor_wpa_supplicant_fixes_arch_usr_bin_path(self) -> None:
+        sample = "profile wpa_supplicant /usr/sbin/wpa_supplicant flags=(attach_disconnected) {\n}\n"
+        patched = patcher.patch_apparmor_wpa_supplicant(sample)
+        self.assertIn("profile wpa_supplicant /usr/{s,}bin/wpa_supplicant flags=", patched)
+        self.assertEqual(patched, patcher.patch_apparmor_wpa_supplicant(patched))
+
+    def test_patch_bluetooth_main_conf_disables_auto_enable(self) -> None:
+        sample = "[Policy]\n#AutoEnable=true\n"
+        patched = patcher.patch_bluetooth_main_conf(sample)
+        self.assertIn("\nAutoEnable=false\n", patched)
+        self.assertEqual(patched, patcher.patch_bluetooth_main_conf(patched))
 
     def test_patch_pam_system_auth_removes_nullok_only_on_pam_unix_lines(self) -> None:
         sample = """\

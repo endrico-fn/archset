@@ -7,7 +7,7 @@ Target layout:
     LUKS2 (argon2id, passphrase-only, no TPM2, no Secure Boot) -> btrfs
     Subvolumes: @, @home, @log, @pkg, @snapshots, @swap
     systemd-boot + UKI (mkinitcpio drop-in: systemd + sd-encrypt)
-    IPv6 permanently disabled, dnscrypt-proxy + systemd-resolved + nftables
+    IPv6 disabled (loopback ::1 kept), standalone dnscrypt-proxy (:53) + nftables
     KDE Plasma (Wayland, BreezeDarkMod), kitty, zsh + starship + fzf-tab, nvim
 
 Run from the Arch ISO as root:

@@ -119,7 +119,7 @@ def patch_dnscrypt_toml(text: str) -> str:
         ),
         (
             r"^#?[ \t]*listen_addresses[ \t]*=.*$",
-            "listen_addresses = ['127.0.0.1:5300']",
+            "listen_addresses = ['127.0.0.1:53']",
             True,
         ),
         (r"^#?[ \t]*ipv6_servers[ \t]*=.*$", "ipv6_servers = false", True),
@@ -247,6 +247,27 @@ def patch_apparmor_parser_conf(text: str) -> str:
         append_if_missing=True,
     )
     return text
+
+
+def patch_apparmor_wpa_supplicant(text: str) -> str:
+    """Fix Arch Linux /usr/sbin -> /usr/bin symlink mismatch in wpa_supplicant profile."""
+    return patch_line(
+        text,
+        r"^profile wpa_supplicant /usr/sbin/wpa_supplicant ",
+        "profile wpa_supplicant /usr/{s,}bin/wpa_supplicant ",
+        append_if_missing=False,
+    )
+
+
+def patch_bluetooth_main_conf(text: str) -> str:
+    """Disable Bluetooth AutoEnable on boot/wake to prevent 2.4 GHz Wi-Fi coexistence collapse."""
+    return patch_line(
+        text,
+        r"^#?[ \t]*AutoEnable[ \t]*=.*$",
+        "AutoEnable=false",
+        anchor=r"^\[Policy\][ \t]*$",
+        append_if_missing=False,
+    )
 
 
 def patch_login_defs(text: str, *, umask: str = "027") -> str:

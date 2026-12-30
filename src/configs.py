@@ -26,8 +26,8 @@ SYSTEM_STATIC_FILES: list[tuple[str, str, int]] = [
         0o755,
     ),
     (
-        "etc/systemd/resolved.conf.d/10-dnscrypt.conf",
-        "/etc/systemd/resolved.conf.d/10-dnscrypt.conf",
+        "etc/apparmor.d/local/wpa_supplicant",
+        "/etc/apparmor.d/local/wpa_supplicant",
         0o644,
     ),
     (
@@ -155,6 +155,7 @@ Server = https://mirrors.kernel.org/archlinux/$repo/os/$arch
 LOCALE_GEN = "en_US.UTF-8 UTF-8\n"
 LOCALE_CONF = "LANG=en_US.UTF-8\n"
 VCONSOLE_CONF = "KEYMAP=us\nFONT=default8x16\n"
+RESOLV_CONF = "nameserver 127.0.0.1\noptions edns0\n"
 SUDOERS_WHEEL = "%wheel ALL=(ALL:ALL) ALL\n"
 SUDOERS_HARDENING = (
     "Defaults use_pty\n"
@@ -278,6 +279,7 @@ def cmdline_root(luks_uuid: str) -> str:
 def hosts(hostname: str) -> str:
     return (
         "127.0.0.1\tlocalhost\n"
+        "::1\t\tlocalhost\n"
         f"127.0.1.1\t{hostname}.localdomain\t{hostname}\n"
     )
 

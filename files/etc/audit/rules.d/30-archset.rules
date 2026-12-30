@@ -17,6 +17,10 @@
 -w /etc/security/ -p wa -k auth-config
 -w /etc/sudoers -p wa -k sudoers
 -w /etc/sudoers.d/ -p wa -k sudoers
+-w /etc/polkit-1/rules.d/ -p wa -k polkit
+-w /etc/systemd/system/ -p wa -k systemd-units
+-w /etc/apparmor.d/local/ -p wa -k apparmor
+-w /etc/cron.hourly/ -p wa -k cron
 
 ## Firewall, DNS & UKI boot chain configs
 -w /etc/nftables.conf -p wa -k firewall
