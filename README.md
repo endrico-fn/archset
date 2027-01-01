@@ -9,7 +9,7 @@ Opinionated, hardened Arch Linux installer written in Python (stdlib only), stri
 
 | Item | Value |
 |---|---|
-| Firmware | UEFI only (no Secure Boot, no TPM2) |
+| Firmware | UEFI only (optional post-install Secure Boot via `--secure-boot` / `sbctl`; no TPM2) |
 | Hardware | **Strict Intel-only** (`GenuineIntel` CPU + `0x8086` GPU; `--allow-vm` for QEMU testing), dynamic `i915` vs `xe` DRM driver detection, `intel-media-driver` + `vulkan-intel` + `libvpl` + `vpl-gpu-rt`, `sof-firmware` + `thermald`, accurate `rtw88` driver detection, adaptive HiDPI console font (`ter-v32n` >= 2560px) |
 | Mirrors | HTTPS **Singapore & Indonesia** via `reflector` (with official CDN fallback) |
 | Partitions | Adaptive ESP (`2 GiB` on >= 64 GiB disks, `1 GiB` on smaller disks; `/boot`, `fmask=0177,dmask=0077,nodev,nosuid,noexec`) + LUKS2 (`argon2id`, passphrase-only) |
@@ -41,6 +41,11 @@ sudo python3 archset.py --additional
 ### Export Migration Backup Before Switching Devices (non-destructive)
 ```bash
 sudo python3 archset.py --export-backup
+```
+
+### Enable Secure Boot Post-Install (optional, BIOS in Setup Mode)
+```bash
+sudo python3 archset.py --secure-boot
 ```
 
 ### Decommission / Uninstall Disk & Clean UEFI Entries (from Arch ISO)

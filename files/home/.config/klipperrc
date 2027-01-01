@@ -1,3 +1,4 @@
 [General]
-MaxClipItems=1000
+KeepClipboardContents=false
+MaxClipItems=20
 Version=6.8.2

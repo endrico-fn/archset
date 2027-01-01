@@ -141,6 +141,10 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
         polkit_rule = configs.load_file("etc/polkit-1/rules.d/10-wheel-auth.rules")
         self.assertIn("AUTH_ADMIN_KEEP", polkit_rule)
         self.assertIn("org.freedesktop.NetworkManager.settings.modify.system", polkit_rule)
+        self.assertIn("org.freedesktop.Flatpak.modify-repo", polkit_rule)
+        # App/runtime install stays passwordless via the stock Flatpak rule.
+        self.assertNotIn("org.freedesktop.Flatpak.app-install", polkit_rule)
+        self.assertNotIn("org.freedesktop.Flatpak.runtime-install", polkit_rule)
 
         strip_hook = configs.load_file("etc/pacman.d/hooks/99-security-strip-caps-suid.hook")
         self.assertIn("usr/bin/btop", strip_hook)
@@ -154,6 +158,16 @@ class StaticFilesAndBootConfigTests(unittest.TestCase):
 
         kitty_conf = configs.load_file("home/.config/kitty/kitty.conf")
         self.assertIn("copy_on_select   no", kitty_conf)
+
+        klipper_conf = configs.load_file("home/.config/klipperrc")
+        self.assertIn("KeepClipboardContents=false", klipper_conf)
+        self.assertIn("MaxClipItems=20", klipper_conf)
+
+        kcminput_conf = configs.load_file("home/.config/kcminputrc")
+        self.assertNotIn("SYNA3296", kcminput_conf)
+
+        env_conf = configs.load_file("home/.config/environment.d/10-env.conf")
+        self.assertIn("SCCACHE_DIR=", env_conf)
 
         audit_rules = configs.load_file("etc/audit/rules.d/30-archset.rules")
         active_audit = [
